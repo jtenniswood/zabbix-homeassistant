@@ -202,6 +202,29 @@ async def send_readings(value):
         await writer.wait_closed()
 
 
+async def wait_for_readings(version, token, item_id, trigger_id, expected):
+    """Wait for the history and trigger workers to process a sender batch."""
+    async with ClientSession() as session:
+        api = LiveZabbix(session)
+        api.auth = token
+        api.version = version
+        for _ in range(30):
+            [item] = await api.call(
+                "item.get", {"itemids": [item_id], "output": ["lastvalue"]}
+            )
+            [trigger] = await api.call(
+                "trigger.get", {"triggerids": [trigger_id], "output": ["value"]}
+            )
+            if (
+                item["lastvalue"]
+                and float(item["lastvalue"]) == expected
+                and int(trigger["value"]) == (expected > 42)
+            ):
+                return
+            await asyncio.sleep(1)
+    pytest.fail(f"Zabbix had not processed the reading and trigger for {expected}")
+
+
 async def test_live_device_workload(recorder_mock, hass, enable_custom_integrations):
     """Install through the UI, read real samples, then measure refresh and storage."""
     from pytest_homeassistant.components.recorder.common import (
@@ -223,6 +246,7 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
         await asyncio.sleep(2)
     else:
         pytest.fail("Zabbix did not accept the test samples")
+    await wait_for_readings(api.version, token, item_ids[0], trigger, 45)
 
     def recorder_stats():
         with recorder_mock.engine.connect() as db:
@@ -286,7 +310,7 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     )
     assert recorded_full_values == 0
     assert await send_readings(20)
-    await asyncio.sleep(2)
+    await wait_for_readings(api.version, token, item_ids[0], trigger, 20)
     started = perf_counter()
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
@@ -305,3 +329,23 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
         f"Recorder change {updated_states - first_states} rows, "
         f"{updated_bytes - first_bytes} allocated bytes after one sample update"
     )
+
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], {"next_step_id": "incidents"}
+    )
+    await options.async_configure(result["flow_id"], {"import_incidents": True})
+    await hass.async_block_till_done()
+
+    assert await send_readings(45)
+    await wait_for_readings(api.version, token, item_ids[0], trigger, 45)
+    assert await send_readings(20)
+    await wait_for_readings(api.version, token, item_ids[0], trigger, 20)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    overview = entity("sensor", "incidents_open")
+    assert hass.states.get(overview).state == "0"
+    activity = hass.states.get(entity("event", "event_incidents"))
+    assert activity.attributes.get("event_type") == "recovered"
+    assert activity.attributes["duration_seconds"] >= 0
