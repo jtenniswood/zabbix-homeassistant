@@ -1,0 +1,99 @@
+name: Package Zabbix Monitor
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# Queue main pushes so a burst of merges does not replace a pending release.
+concurrency:
+  group: zabbix-package-${{ github.ref }}
+  queue: max
+
+jobs:
+  package:
+    name: Build Home Assistant ZIP
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+      filename: ${{ steps.build.outputs.filename }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Package the integration
+        id: build
+        run: |
+          package_dir="$(mktemp -d)"
+          trap 'rm -rf "$package_dir"' EXIT
+          git archive HEAD:custom_components/zabbix_monitor | tar -xf - -C "$package_dir"
+
+          manifest="$package_dir/manifest.json"
+          series="$(jq -er '.version | capture("^(?<series>[0-9]+\\.[0-9]+)\\.[0-9]+$").series' "$manifest")"
+          version="$series.$GITHUB_RUN_NUMBER"
+          jq --arg version "$version" '.version = $version' "$manifest" > "$manifest.tmp"
+          mv "$manifest.tmp" "$manifest"
+
+          filename="$(jq -er 'select(.zip_release == true) | .filename | select(test("^[a-z0-9_-]+\\.zip$"))' hacs.json)"
+          archive="$RUNNER_TEMP/$filename"
+          (cd "$package_dir" && zip -qr "$archive" .)
+          unzip -tq "$archive"
+          {
+            echo "version=$version"
+            echo "filename=$filename"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zabbix-monitor
+          path: ${{ runner.temp }}/${{ steps.build.outputs.filename }}
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish GitHub release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: zabbix-monitor
+      - name: Publish with release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.package.outputs.version }}
+          FILENAME: ${{ needs.package.outputs.filename }}
+        run: |
+          tag_commit="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$VERSION" \
+            --jq ".[] | select(.ref == \"refs/tags/$VERSION\") | .object.sha")"
+          if [[ -n "$tag_commit" && "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $VERSION already references a different commit."
+            exit 1
+          fi
+
+          if release="$(gh release view "$VERSION" --json isDraft,targetCommitish)"; then
+            if [[ "$(jq -r '.targetCommitish' <<< "$release")" != "$GITHUB_SHA" ]]; then
+              echo "::error::Release $VERSION already targets a different commit."
+              exit 1
+            fi
+            if [[ "$(jq -r '.isDraft' <<< "$release")" == false ]]; then
+              echo "Release $VERSION is already published."
+              exit 0
+            fi
+          else
+            gh release create "$VERSION" --target "$GITHUB_SHA" \
+              --title "$VERSION" --generate-notes --draft
+          fi
+          gh release upload "$VERSION" "$FILENAME" --clobber
+          gh release edit "$VERSION" --draft=false
