@@ -7,12 +7,14 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry
 from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
@@ -39,6 +41,15 @@ from .api import (
 )
 from .const import DOMAIN
 from .coordinator import make_client
+from .summary import (
+    CONF_IMPORT_MODE,
+    CONF_SUMMARY_EXTRAS,
+    HOST_ENTITY_PREFIXES,
+    MODE_FULL,
+    MODE_SUMMARY,
+    SummarySelection,
+    import_entity_keys,
+)
 
 TOKEN_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 USER_SCHEMA = vol.Schema(
@@ -59,7 +70,21 @@ class ImportSteps:
     _client: ZabbixClient
     _groups: dict[str, str] | None
     _scope = ImportScope()
+    _mode = MODE_SUMMARY
+    _extras: dict[str, list[str]]
     _preview: Snapshot
+    _extra_host: str
+
+    def _import_options(self) -> dict[str, Any]:
+        return {
+            **self._scope.as_options(),
+            CONF_IMPORT_MODE: self._mode,
+            CONF_SUMMARY_EXTRAS: self._extras,
+        }
+
+    def _removed_entity_ids(self, candidate: Snapshot) -> list[str]:
+        """A new integration has no existing entities to exclude."""
+        return []
 
     async def async_step_scope(
         self, user_input: dict[str, Any] | None = None
@@ -67,6 +92,7 @@ class ImportSteps:
         """Choose which Zabbix entities to import."""
         errors = {}
         if user_input is not None:
+            self._mode = user_input[CONF_IMPORT_MODE]
             self._scope = ImportScope.from_options(user_input)
             if self._scope.tag_value and not self._scope.tag_name:
                 errors["tag_name"] = "tag_name_required"
@@ -79,6 +105,13 @@ class ImportSteps:
                     return await self.async_step_preview()
 
         fields = {
+            vol.Required(CONF_IMPORT_MODE, default=self._mode): SelectSelector(
+                SelectSelectorConfig(
+                    options=[MODE_SUMMARY, MODE_FULL],
+                    mode=SelectSelectorMode.DROPDOWN,
+                    translation_key="import_mode",
+                )
+            ),
             vol.Optional("tag_name", default=self._scope.tag_name): TextSelector(),
             vol.Optional("tag_value", default=self._scope.tag_value): TextSelector(),
         }
@@ -109,23 +142,144 @@ class ImportSteps:
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Confirm the import or go back to edit the filters."""
+        actions = ["apply", "edit_filters"]
+        can_choose_extras = (
+            self._preview.hosts
+            if self._preview.tagged_hosts is None
+            else self._preview.tagged_hosts
+        )
+        if self._mode == MODE_SUMMARY and can_choose_extras:
+            actions.insert(1, "choose_extras")
         if user_input is not None:
-            if user_input["edit_filters"]:
+            action = user_input["preview_action"]
+            if action == "edit_filters":
                 return await self.async_step_scope()
+            if action == "choose_extras":
+                return await self.async_step_extra_device()
             return self._finish_import()
-        items, triggers = self._preview.items, self._preview.triggers
+
+        candidate = (
+            SummarySelection(self._extras).project(self._preview)
+            if self._mode == MODE_SUMMARY
+            else self._preview
+        )
+        items, triggers = candidate.items, candidate.triggers
         numeric = sum(item.value_type in {"0", "3"} for item in items.values())
         host_ids = {item.host_id for item in items.values()}
         host_ids.update(trigger.host_ids[0] for trigger in triggers.values())
+        host_ids.update(candidate.attention)
+        removed = self._removed_entity_ids(candidate)
         return self.async_show_form(
             step_id="preview",
-            data_schema=vol.Schema({vol.Required("edit_filters", default=False): bool}),
+            data_schema=vol.Schema(
+                {
+                    vol.Required("preview_action", default="apply"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=actions,
+                            mode=SelectSelectorMode.LIST,
+                            translation_key="preview_action",
+                        )
+                    )
+                }
+            ),
             description_placeholders={
                 "hosts": str(len(host_ids)),
                 "numeric": str(numeric),
                 "text": str(len(items) - numeric),
                 "triggers": str(len(triggers)),
+                "attention": str(len(candidate.attention)),
+                "removed_count": str(len(removed)),
+                "removed_entities": "\n".join(
+                    f"- `{entity_id}`" for entity_id in removed
+                ),
             },
+        )
+
+    async def async_step_extra_device(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose which host to customize without applying the draft."""
+        if user_input is not None:
+            self._extra_host = user_input["host"]
+            return await self.async_step_extra_entities()
+        host_ids = self._preview.tagged_hosts
+        hosts = [
+            host
+            for host in self._preview.hosts.values()
+            if host_ids is None or host.id in host_ids
+        ]
+        return self.async_show_form(
+            step_id="extra_device",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("host"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(
+                                    value=host.id, label=f"{host.name} ({host.id})"
+                                )
+                                for host in sorted(
+                                    hosts,
+                                    key=lambda host: (host.name.casefold(), host.id),
+                                )
+                            ],
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_extra_entities(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Add selected items or individual triggers to the chosen host's Summary."""
+        if user_input is not None:
+            if extras := user_input["extra_entities"]:
+                self._extras[self._extra_host] = extras
+            else:
+                self._extras.pop(self._extra_host, None)
+            return await self.async_step_preview()
+
+        host = self._preview.hosts[self._extra_host]
+        saved = self._extras.get(host.id, [])
+        defaults = SummarySelection().default_item_ids(self._preview.items)
+        choices = {
+            f"item_{item.id}": f"{item.name} ({item.key})"
+            for item in self._preview.items.values()
+            if item.host_id == host.id
+            and (item.id not in defaults or f"item_{item.id}" in saved)
+        }
+        choices.update(
+            {
+                f"trigger_{trigger.id}": trigger.name
+                for trigger in self._preview.triggers.values()
+                if trigger.host_ids[0] == host.id
+            }
+        )
+        return self.async_show_form(
+            step_id="extra_entities",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(
+                        "extra_entities",
+                        default=[key for key in saved if key in choices],
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=key, label=label)
+                                for key, label in sorted(
+                                    choices.items(),
+                                    key=lambda choice: choice[1].casefold(),
+                                )
+                            ],
+                            mode=SelectSelectorMode.DROPDOWN,
+                            multiple=True,
+                        )
+                    )
+                }
+            ),
+            description_placeholders={"host": host.name},
         )
 
 
@@ -145,7 +299,7 @@ class ZabbixConfigFlow(ImportSteps, ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=f"Zabbix ({URL(url).parent.human_repr()})",
             data=self._connection,
-            options=self._scope.as_options(),
+            options=self._import_options(),
         )
 
     async def async_step_user(
@@ -176,6 +330,7 @@ class ZabbixConfigFlow(ImportSteps, ConfigFlow, domain=DOMAIN):
                     except ZabbixError:
                         errors["base"] = "cannot_connect"
                     else:
+                        self._extras = {}
                         self._connection = data
                         self._client = client
                         return await self.async_step_scope()
@@ -248,7 +403,10 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Load the latest group names before displaying the filter form."""
-        self._scope = ImportScope.from_options(self.config_entry.options)
+        options = self.config_entry.options
+        self._scope = ImportScope.from_options(options)
+        self._mode = options.get(CONF_IMPORT_MODE, MODE_FULL)
+        self._extras = dict(options.get(CONF_SUMMARY_EXTRAS, {}))
         self._client = make_client(self.hass, self.config_entry.data)
         try:
             await self._client.async_connect()
@@ -260,8 +418,40 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
     @callback
     def _finish_import(self) -> ConfigFlowResult:
         return self.async_create_entry(
-            data={**self.config_entry.options, **self._scope.as_options()}
+            data={**self.config_entry.options, **self._import_options()}
         )
+
+    def _removed_entity_ids(self, candidate: Snapshot) -> list[str]:
+        """List active registry entities that will leave the import."""
+        entry = self.config_entry
+        age_limits = entry.options.get("age_limits", {})
+
+        current = (
+            import_entity_keys(entry.runtime_data.data, age_limits)
+            if entry.state is ConfigEntryState.LOADED
+            else None
+        )
+        future = import_entity_keys(candidate, age_limits)
+        prefix = f"{entry.entry_id}_"
+        registry = entity_registry.async_get(self.hass)
+        removed = []
+        for entity in entity_registry.async_entries_for_config_entry(
+            registry, entry.entry_id
+        ):
+            if entity.disabled_by or not entity.unique_id.startswith(prefix):
+                continue
+            key = entity.unique_id.removeprefix(prefix)
+            if (
+                key.startswith(HOST_ENTITY_PREFIXES)
+                and (
+                    current is None
+                    or key in current
+                    or (self._mode == MODE_SUMMARY and entity.hidden_by is None)
+                )
+                and key not in future
+            ):
+                removed.append(entity.entity_id)
+        return sorted(removed)
 
     async def async_step_freshness(
         self, user_input: dict[str, Any] | None = None

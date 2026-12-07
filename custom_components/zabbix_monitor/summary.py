@@ -1,0 +1,152 @@
+"""Select a small set of useful readings and summarize host problems."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .api import Item, Snapshot
+
+CONF_IMPORT_MODE = "import_mode"
+CONF_SUMMARY_EXTRAS = "summary_extras"
+MODE_FULL = "full"
+MODE_SUMMARY = "summary"
+MAX_KEY_READINGS = 4
+SERIOUS_SEVERITY = 4
+HOST_ENTITY_PREFIXES = ("item_", "trigger_", "stale_", "attention_")
+
+
+def import_entity_keys(snapshot: Snapshot, age_limits: Mapping[str, float]) -> set[str]:
+    """Identify host entities by the same stable keys used in the registry."""
+    return {
+        *(f"item_{key}" for key in snapshot.items),
+        *(f"trigger_{key}" for key in snapshot.triggers),
+        *(f"attention_{key}" for key in snapshot.attention),
+        *(f"stale_{key}" for key in snapshot.items if key in age_limits),
+    }
+
+
+# One automatic reading per kind. The order matters when a host has many kinds.
+KEY_READINGS = (
+    ("availability", ("icmpping", "zabbix[host,agent,available]")),
+    (
+        "battery_charge",
+        ("ups.battery.charge", "upsadvbatterycapacity", "battery.capacity"),
+    ),
+    ("battery_runtime", ("ups.battery.runtime", "upsadvbatteryruntimeremaining")),
+    ("power", ("ups.output.power", "upsadvoutputpower", "power")),
+    ("latency", ("icmppingsec",)),
+    ("packet_loss", ("icmppingloss",)),
+    ("cpu", ("system.cpu.util",)),
+    (
+        "memory",
+        ("vm.memory.util", "vm.memory.size[pavailable]", "vm.memory.size[pused]"),
+    ),
+    ("storage", ("vfs.fs.size", "vfs.fs.dependent.size", "vfs.fs.dependent")),
+    ("temperature", ("temperature", "sensor.temperature")),
+)
+
+
+def _preference(item: Item) -> tuple[int, str, int] | None:
+    """Prefer overall resource usage and primary filesystems to per-resource detail."""
+    key = item.key.casefold()
+    if item.value_type not in {"0", "3"}:
+        return None
+    for priority, (kind, prefixes) in enumerate(KEY_READINGS):
+        if any(key == prefix or key.startswith(f"{prefix}[") for prefix in prefixes):
+            if kind == "cpu":
+                cpu, _, modes = key.partition("[")[2].removesuffix("]").partition(",")
+                mode = modes.partition(",")[0]
+                if cpu.strip('"') not in {"", "all"} or mode not in {"", "util"}:
+                    return None
+            if kind == "storage":
+                if not key.endswith((",free]", ",pfree]", ",pused]", ",used]")):
+                    return None
+                primary = key.partition("[")[2].partition(",")[0].strip('"') in {
+                    "/",
+                    "c:",
+                }
+                return priority, kind, 0 if primary else 1
+            return priority, kind, 0
+    return None
+
+
+@dataclass(frozen=True)
+class SummarySelection:
+    """User-selected additions to the automatic per-host summary."""
+
+    extras: Mapping[str, list[str]] = field(default_factory=dict)
+
+    @classmethod
+    def from_options(cls, options: Mapping[str, Any]) -> SummarySelection | None:
+        if options.get(CONF_IMPORT_MODE, MODE_FULL) != MODE_SUMMARY:
+            return None
+        return cls(options.get(CONF_SUMMARY_EXTRAS, {}))
+
+    def default_item_ids(self, items: Mapping[str, Item]) -> set[str]:
+        """Pick a stable, bounded set and prefer items explicitly tagged for Summary."""
+        candidates = defaultdict(list)
+        for item in items.values():
+            if ("ha_summary", "yes") in item.tags:
+                candidates[item.host_id].append((-1, item.id, 0, item.id))
+            elif preference := _preference(item):
+                candidates[item.host_id].append((*preference, item.id))
+
+        selected = set()
+        for readings in candidates.values():
+            kinds = set()
+            for _, kind, _, item_id in sorted(readings):
+                if kind in kinds:
+                    continue
+                kinds.add(kind)
+                selected.add(item_id)
+                if len(kinds) == MAX_KEY_READINGS:
+                    break
+        return selected
+
+    def select_items(self, items: dict[str, Item]) -> dict[str, Item]:
+        """Include extra items for their saved host only."""
+        defaults = self.default_item_ids(items)
+        extras = self._extra_ids("item")
+        return {
+            item.id: item
+            for item in items.values()
+            if item.id in defaults or item.id in extras.get(item.host_id, ())
+        }
+
+    def project(self, snapshot: Snapshot) -> Snapshot:
+        """Keep chosen entities while deriving one problem state for each visible host."""
+        attention: dict[str, bool | None] = {
+            host_id: False if snapshot.triggers_available else None
+            for host_id in (
+                snapshot.hosts
+                if snapshot.tagged_hosts is None
+                else snapshot.tagged_hosts
+            )
+        }
+        extras = self._extra_ids("trigger")
+        triggers = {}
+        for trigger in snapshot.triggers.values():
+            if trigger.id in extras.get(trigger.host_ids[0], ()):
+                triggers[trigger.id] = trigger
+            if trigger.severity >= SERIOUS_SEVERITY and trigger.is_problem is not False:
+                for host_id in trigger.host_ids:
+                    if host_id in attention and attention[host_id] is not True:
+                        attention[host_id] = trigger.is_problem
+
+        return replace(
+            snapshot,
+            items=self.select_items(snapshot.items),
+            triggers=triggers,
+            attention=attention,
+        )
+
+    def _extra_ids(self, kind: str) -> dict[str, set[str]]:
+        prefix = f"{kind}_"
+        return {
+            host: {key.removeprefix(prefix) for key in keys if key.startswith(prefix)}
+            for host, keys in self.extras.items()
+        }

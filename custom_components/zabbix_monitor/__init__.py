@@ -9,6 +9,7 @@ from homeassistant.helpers.storage import Store
 from .api import Host
 from .const import DOMAIN
 from .coordinator import ZabbixConfigEntry, ZabbixCoordinator
+from .entity import async_watch_summary_visibility
 
 PLATFORMS = (Platform.SENSOR, Platform.BINARY_SENSOR, Platform.EVENT)
 
@@ -20,6 +21,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> bo
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     coordinator.events_ready = True
+    async_watch_summary_visibility(entry)
 
     registry = device_registry.async_get(hass)
     known_hosts: dict[str, Host] = {}

@@ -14,7 +14,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import dt as dt_util
 
-from .api import Item, Trigger
+from .api import Host, Item, Trigger
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
 
@@ -31,6 +31,15 @@ async def async_setup_entry(
         lambda trigger: ZabbixTriggerSensor(entry, trigger),
         async_add_entities,
     )
+    if entry.runtime_data.summary is not None:
+        async_discover_entities(
+            entry,
+            lambda snapshot: {
+                host_id: snapshot.hosts[host_id] for host_id in snapshot.attention
+            },
+            lambda host: ZabbixHostAttentionSensor(entry, host),
+            async_add_entities,
+        )
     if entry.runtime_data.age_limits:
         async_discover_entities(
             entry,
@@ -134,3 +143,21 @@ class ZabbixStaleReadingSensor(ZabbixEntity, BinarySensorEntity, RestoreEntity):
         if (sample := self._latest_sample) is not None:
             attrs["zabbix_last_measured"] = sample.isoformat()
         return attrs
+
+
+class ZabbixHostAttentionSensor(ZabbixEntity, BinarySensorEntity):
+    """Show whether Zabbix reports a serious problem for a monitored host."""
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, entry: ZabbixConfigEntry, host: Host) -> None:
+        super().__init__(entry, host, "attention", host.id, "Needs attention")
+        self._host_id = host.id
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._host_id in self.coordinator.data.attention
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.coordinator.data.attention.get(self._host_id)
