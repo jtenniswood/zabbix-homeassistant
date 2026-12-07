@@ -126,6 +126,7 @@ class LiveZabbix:
                 "value_type": 3,
             },
         ]
+        items[0]["tags"].append({"tag": "ha_summary", "value": "yes"})
         item_ids = (await self.call("item.create", items))["itemids"]
         [trigger] = (
             await self.call(
@@ -272,6 +273,7 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
         result["flow_id"],
         {
             "host_groups": [group],
+            "import_mode": "full",
             "tag_name": "homeassistant",
             "tag_value": "yes",
         },
@@ -281,6 +283,9 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
         "numeric": str(NUMERIC_ITEMS),
         "text": str(LOG_ITEMS),
         "triggers": "1",
+        "attention": "0",
+        "removed_count": "0",
+        "removed_entities": "",
     }
     result = await flow.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -349,3 +354,38 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     activity = hass.states.get(entity("event", "event_incidents"))
     assert activity.attributes.get("event_type") == "recovered"
     assert activity.attributes["duration_seconds"] >= 0
+
+    # Reconfigure the full import without losing the entities chosen as extras.
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], {"next_step_id": "import_scope"}
+    )
+    result = await options.async_configure(
+        result["flow_id"], {"import_mode": "summary"}
+    )
+    assert result["description_placeholders"]["removed_count"] == str(
+        NUMERIC_ITEMS + LOG_ITEMS
+    )
+    assert f"`{log}`" in result["description_placeholders"]["removed_entities"]
+    result = await options.async_configure(
+        result["flow_id"], {"preview_action": "choose_extras"}
+    )
+    [host] = entry.runtime_data.data.hosts
+    result = await options.async_configure(result["flow_id"], {"host": host})
+    result = await options.async_configure(
+        result["flow_id"], {"extra_entities": [f"item_{item_ids[NUMERIC_ITEMS]}"]}
+    )
+    assert f"`{log}`" not in result["description_placeholders"]["removed_entities"]
+    assert result["description_placeholders"]["attention"] == "1"
+    await options.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    assert set(entry.runtime_data.data.items) == {item_ids[0], item_ids[NUMERIC_ITEMS]}
+    assert hass.states.get(log).attributes["zabbix_full_value"].startswith("sample 20")
+    assert hass.states.get(problem).state == "unavailable"
+    needs_attention = entity("binary_sensor", f"attention_{host}")
+    assert hass.states.get(needs_attention).state == "off"
+    assert await send_readings(45)
+    await wait_for_readings(api.version, token, item_ids[0], trigger, 45)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(needs_attention).state == "on"

@@ -1,6 +1,6 @@
 # Zabbix Monitor for Home Assistant
 
-Bring your Zabbix monitoring into Home Assistant dashboards and automations. Entities are grouped by Zabbix host, and Home Assistant refreshes them every minute.
+Bring your Zabbix monitoring into Home Assistant dashboards and automations. **Summary** shows a few key readings and one **Needs attention** sensor per host. **Full import** makes every eligible reading and trigger an entity. Home Assistant refreshes imported readings every minute.
 
 | Zabbix data | Home Assistant |
 | --- | --- |
@@ -23,10 +23,18 @@ New items and triggers appear automatically. Home Assistant marks unsupported it
 1. Download **Zabbix Monitor** and restart Home Assistant when prompted.
 2. Go to **Settings → Devices & services → Add integration** and select **Zabbix Monitor**.
 3. Enter the URL you use to open Zabbix, for example `https://monitoring.example.com/zabbix`. A full URL ending in `api_jsonrpc.php` also works. Enter your API token and keep TLS verification enabled for a trusted HTTPS certificate.
-4. Choose which host groups and item tags to import. Leave the filters blank to import everything visible to your token. Review the device and entity counts, then confirm.
+4. Choose **Summary** or **Full import**. Use host groups or item tags to narrow the selection, then review the entity counts before applying.
 5. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
 
 To change the import later, choose **Configure** on the integration. Host groups select both items and triggers. An item tag also limits triggers to ones that use at least one matching item. The group picker requires `hostgroup.get`. When access to it is unavailable, you can still import all visible hosts or filter by item tag. Home Assistant checks for new hosts and items every five minutes and updates existing readings every minute. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
+
+## Use a smaller device summary
+
+New connections start in **Summary** mode. Each monitored host gets up to four recognized readings such as reachability, latency, CPU, free storage, or battery charge when the corresponding items exist. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose extra entities for a device** from the preview to add readings or individual triggers for that host.
+
+**Needs attention** turns on for active High or Disaster triggers in the configured import scope. The sensor shows unknown if the token cannot read triggers, or if a serious trigger's state is unknown and no serious problem is currently known.
+
+For an existing installation, go to **Configure → Change import filters** and select **Summary**. Before you apply the change, the preview lists the entity IDs that would stop updating. Add any entities your dashboards or automations depend on as extras. Summary hides excluded entities from default views and stops updating them. Their Home Assistant IDs and any visibility settings you set are kept. Add them back as extras or switch to **Full import** to resume updates. Existing setups keep their current import until you apply a change.
 
 ## Charts, counters, and value maps
 
@@ -62,6 +70,6 @@ On a test Home Assistant instance, copy the entire `custom_components/zabbix_mon
 
 ## Repeat the live test
 
-The **Verify live Zabbix** GitHub workflow starts fresh Zabbix 6.0 and 7.4 containers, creates two host groups and a read-only user, and verifies that Home Assistant only imports the selected readings. It also reports import time, refresh time, and the Recorder database change for 60 numeric readings and 20 log-style text readings. To run locally, use the disposable services in `tests/zabbix-compose.yml`, set `ZABBIX_LIVE_URL=http://127.0.0.1:8080/api_jsonrpc.php`, and run `python -m pytest -p pytest_homeassistant -q -s tests/test_live_zabbix.py` with the Home Assistant 2026.12 test package installed.
+The **Verify live Zabbix** GitHub workflow starts fresh Zabbix 6.0 and 7.4 containers, creates two host groups and a read-only user, and verifies that Home Assistant only imports the selected readings. It also switches a running Full import to Summary, keeps a selected extra, and checks the device's problem sensor. It also reports import time, refresh time, and the Recorder database change for 60 numeric readings and 20 log-style text readings. To run locally, use the disposable services in `tests/zabbix-compose.yml`, set `ZABBIX_LIVE_URL=http://127.0.0.1:8080/api_jsonrpc.php`, and run `python -m pytest -p pytest_homeassistant -q -s tests/test_live_zabbix.py` with the Home Assistant 2026.12 test package installed.
 
 Zabbix Monitor is a community integration maintained by jtenniswood. Zabbix is a registered trademark of Zabbix LLC. [Zabbix brand guidelines](https://www.zabbix.com/trademark).

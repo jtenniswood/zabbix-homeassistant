@@ -27,19 +27,35 @@
         "data": {
           "host_groups": "Host groups",
           "tag_name": "Item tag name",
-          "tag_value": "Item tag value"
+          "tag_value": "Item tag value",
+          "import_mode": "Import mode"
         },
         "data_description": {
           "host_groups": "Select one or more groups, or leave blank for all groups.",
           "tag_name": "For example, homeassistant.",
-          "tag_value": "Leave blank to match any value for the given tag."
+          "tag_value": "Leave blank to match any value for the given tag.",
+          "import_mode": "Summary imports a few key readings and one Needs attention sensor per device. Full import includes every eligible item and trigger."
         }
       },
       "preview": {
         "title": "Review the Zabbix import",
-        "description": "Home Assistant will create entities on {hosts} devices. The selection includes {numeric} numeric sensors, {text} text or log sensors, and {triggers} problem sensors. Submit to confirm, or choose Edit filters to return to the selection.",
+        "description": "This selection has {hosts} devices, {numeric} numeric sensors, {text} text or log sensors, {triggers} individual problem sensors, and {attention} Needs attention sensors.",
         "data": {
-          "edit_filters": "Edit filters"
+          "preview_action": "Next step"
+        }
+      },
+      "extra_device": {
+        "title": "Choose a device",
+        "description": "Choose the device whose Summary you want to customize.",
+        "data": {
+          "host": "Device"
+        }
+      },
+      "extra_entities": {
+        "title": "Choose additional entities",
+        "description": "Select extra readings and individual problem sensors for {host}. Submit to return to the preview. A blank selection clears previously selected extras for this device.",
+        "data": {
+          "extra_entities": "Extra entities"
         }
       }
     },
@@ -65,19 +81,21 @@
         "data": {
           "host_groups": "Host groups",
           "tag_name": "Item tag name",
-          "tag_value": "Item tag value"
+          "tag_value": "Item tag value",
+          "import_mode": "Import mode"
         },
         "data_description": {
           "host_groups": "Select one or more groups, or leave blank for all groups.",
           "tag_name": "For example, homeassistant.",
-          "tag_value": "Leave blank to match any value for the given tag."
+          "tag_value": "Leave blank to match any value for the given tag.",
+          "import_mode": "Summary imports a few key readings and one Needs attention sensor per device. Full import includes every eligible item and trigger."
         }
       },
       "preview": {
         "title": "Review the Zabbix import",
-        "description": "Home Assistant will create entities on {hosts} devices. The selection includes {numeric} numeric sensors, {text} text or log sensors, and {triggers} problem sensors. Submit to confirm, or choose Edit filters to return to the selection.",
+        "description": "This selection has {hosts} devices, {numeric} numeric sensors, {text} text or log sensors, {triggers} individual problem sensors, and {attention} Needs attention sensors.\n\n**Existing entities excluded by this selection ({removed_count})**\n\n{removed_entities}\n\nSummary hides excluded entities from default views. Their entity IDs are kept. Add an entity as an extra or use Full import if a dashboard or automation needs it.",
         "data": {
-          "edit_filters": "Edit filters"
+          "preview_action": "Next step"
         }
       },
       "init": {
@@ -127,6 +145,20 @@
         "data": {
           "services": "Services"
         }
+      },
+      "extra_device": {
+        "title": "Choose a device",
+        "description": "Choose the device whose Summary you want to customize.",
+        "data": {
+          "host": "Device"
+        }
+      },
+      "extra_entities": {
+        "title": "Choose additional entities",
+        "description": "Select extra readings and individual problem sensors for {host}. Submit to return to the preview. A blank selection clears previously selected extras for this device.",
+        "data": {
+          "extra_entities": "Extra entities"
+        }
       }
     },
     "error": {
@@ -138,6 +170,21 @@
       "no_items": "There are no imported Zabbix items to configure.",
       "cannot_load_slas": "Could not read service-level agreements and services. Check the connection and the Zabbix role permissions.",
       "no_slas": "There are no visible enabled service-level agreements in Zabbix."
+    }
+  },
+  "selector": {
+    "import_mode": {
+      "options": {
+        "summary": "Summary",
+        "full": "Full import"
+      }
+    },
+    "preview_action": {
+      "options": {
+        "apply": "Apply this selection",
+        "choose_extras": "Choose extra entities for a device",
+        "edit_filters": "Change the import mode or filters"
+      }
     }
   }
 }

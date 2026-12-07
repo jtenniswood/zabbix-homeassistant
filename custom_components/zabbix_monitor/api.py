@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from math import isfinite
 from time import monotonic
@@ -14,6 +14,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from yarl import URL
 
 from .metadata import ValueMapping, mapped_label
+from .summary import SummarySelection
 
 ENDPOINT = "api_jsonrpc.php"
 TIMEOUT = ClientTimeout(total=30)
@@ -153,6 +154,9 @@ class Snapshot:
     hosts: dict[str, Host]
     items: dict[str, Item]
     triggers: dict[str, Trigger]
+    triggers_available: bool = True
+    attention: dict[str, bool | None] = field(default_factory=dict)
+    tagged_hosts: frozenset[str] | None = None
 
 
 def item_value(row: dict[str, Any], value_type: str) -> float | int | str | None:
@@ -224,9 +228,19 @@ class ZabbixClient:
         """Count entities using discovery metadata without reading item values."""
         hosts, items = await self._async_inventory(scope)
         triggers = await self._async_triggers(scope, hosts, items)
-        return Snapshot(hosts, items, triggers)
+        return Snapshot(
+            hosts,
+            items,
+            triggers or {},
+            triggers_available=triggers is not None,
+            tagged_hosts=frozenset(item.host_id for item in items.values())
+            if scope.tag_name
+            else None,
+        )
 
-    async def async_snapshot(self, scope: ImportScope) -> Snapshot:
+    async def async_snapshot(
+        self, scope: ImportScope, summary: SummarySelection | None = None
+    ) -> Snapshot:
         """Refresh the list of entities periodically and poll their latest readings."""
         now = monotonic()
         if (
@@ -238,11 +252,20 @@ class ZabbixClient:
             self._inventory_at = now
             self._inventory_scope = scope
         hosts, inventory = self._inventory
+        selected = summary.select_items(inventory) if summary else inventory
         items, triggers = await asyncio.gather(
-            self._async_readings(scope, inventory),
+            self._async_readings(scope, selected),
             self._async_triggers(scope, hosts, inventory),
         )
-        return Snapshot(hosts, items, triggers)
+        return Snapshot(
+            hosts,
+            items,
+            triggers or {},
+            triggers_available=triggers is not None,
+            tagged_hosts=frozenset(item.host_id for item in inventory.values())
+            if scope.tag_name
+            else None,
+        )
 
     async def _async_inventory(
         self, scope: ImportScope
@@ -359,7 +382,7 @@ class ZabbixClient:
 
     async def _async_triggers(
         self, scope: ImportScope, hosts: dict[str, Host], items: dict[str, Item]
-    ) -> dict[str, Trigger]:
+    ) -> dict[str, Trigger] | None:
         """Retrieve enabled triggers visible in the chosen scope."""
         if not hosts or (scope.tag_name and not items):
             return {}
@@ -374,7 +397,7 @@ class ZabbixClient:
         try:
             rows = await self.async_rows("trigger.get", params)
         except ZabbixPermissionError:
-            return {}
+            return None
         triggers = {}
         try:
             for row in rows:
