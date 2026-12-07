@@ -36,6 +36,7 @@ jobs:
           - home-assistant: "2025.12"
             python: "3.13"
             test-package: pytest-homeassistant-custom-component==0.13.298
+            constraints: tests/constraints-ha-2025.12.txt
           - home-assistant: "2026.12"
             python: "3.14"
             test-package: pytest-homeassistant==2026.12.0
@@ -47,4 +48,5 @@ jobs:
       - run: python -m pip install "$TEST_PACKAGE"
         env:
           TEST_PACKAGE: ${{ matrix.test-package }}
+          PIP_CONSTRAINT: ${{ matrix.constraints }}
       - run: python -m pytest -q
