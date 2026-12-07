@@ -49,6 +49,13 @@ class FakeZabbix:
     denied_method = None
 
     def __init__(self) -> None:
+        self.groups = [
+            {"groupid": "2", "name": "NAS"},
+            {"groupid": "4", "name": "Network"},
+        ]
+        self.host_groups = {"100": "2", "900": "4"}
+        self.trigger_items = {"300": {"200"}, "301": {"900"}}
+        self.calls = []
         self.hosts = [{"hostid": "100", "name": "Office NAS"}]
         self.items = [
             item("200"),
@@ -98,15 +105,56 @@ class FakeZabbix:
                     "data": f'No permissions to call "{call}".',
                 }
             else:
-                rows = {
-                    "host.get": self.hosts,
-                    "item.get": self.items,
-                    "trigger.get": self.triggers,
-                }
-                rpc["result"] = rows[call]
+                self.calls.append((call, json["params"]))
+                rpc["result"] = self.get_rows(call, json["params"])
 
         response.json.return_value = rpc
         return response
+
+    def get_rows(self, call, params):
+        """Apply the Zabbix filters that affect this fixture."""
+        rows = {
+            "host.get": self.hosts,
+            "hostgroup.get": self.groups,
+            "item.get": self.items,
+            "trigger.get": self.triggers,
+        }[call]
+        if groups := params.get("groupids"):
+            if call == "trigger.get":
+                rows = [
+                    row
+                    for row in rows
+                    if any(
+                        self.host_groups.get(host["hostid"]) in groups
+                        for host in row["hosts"]
+                    )
+                ]
+            else:
+                rows = [
+                    row for row in rows if self.host_groups.get(row["hostid"]) in groups
+                ]
+        if ids := params.get("itemids"):
+            if call == "trigger.get":
+                rows = [
+                    row
+                    for row in rows
+                    if self.trigger_items[row["triggerid"]].intersection(ids)
+                ]
+            else:
+                rows = [row for row in rows if row["itemid"] in ids]
+        if tags := params.get("tags"):
+            [tag] = tags
+            rows = [
+                row
+                for row in rows
+                if tag["tag"] in (item_tags := row.get("tags", {}))
+                and (tag["operator"] == 4 or item_tags[tag["tag"]] == tag["value"])
+            ]
+        return [
+            {key: row[key] for key in params["output"] if key in row}
+            | ({"hosts": row["hosts"]} if "selectHosts" in params else {})
+            for row in rows[: params.get("limit")]
+        ]
 
 
 @pytest.fixture
@@ -117,7 +165,7 @@ def zabbix():
         yield server
 
 
-async def configure(hass: HomeAssistant, **settings):
+async def configure(hass: HomeAssistant, *, scope=None, **settings):
     """Submit the integration's UI form."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": "user"}
@@ -126,6 +174,12 @@ async def configure(hass: HomeAssistant, **settings):
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {**SETTINGS, **settings}
     )
+    if result["type"] is FlowResultType.FORM and result["step_id"] == "scope":
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], scope or {}
+        )
+        assert result["step_id"] == "preview"
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
     return result
 
@@ -170,7 +224,8 @@ async def test_discovery_refresh_and_recovery(hass: HomeAssistant, zabbix: FakeZ
 
     zabbix.items = [item("200", lastvalue="9.5"), item("206", lastvalue="3")]
     zabbix.triggers[0]["value"] = "0"
-    await entry.runtime_data.async_refresh()
+    with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+        await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(numeric).state == "9.5"
     assert hass.states.get(unsampled).state == STATE_UNAVAILABLE
@@ -217,7 +272,8 @@ async def test_token_replacement(hass: HomeAssistant, zabbix: FakeZabbix):
     numeric = entity_id(hass, entry, "sensor", "item_200")
 
     zabbix.token = "replacement"
-    await entry.runtime_data.async_refresh()
+    with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+        await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(numeric).state == STATE_UNAVAILABLE
 
@@ -243,6 +299,72 @@ async def test_initially_empty_instance(hass: HomeAssistant, zabbix: FakeZabbix)
     assert entity_id(hass, entry, "sensor", "item_200") is None
 
     zabbix.hosts, zabbix.items, zabbix.triggers = hosts, items, triggers
-    await entry.runtime_data.async_refresh()
+    with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+        await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(entity_id(hass, entry, "sensor", "item_200")).state == "12.5"
+
+
+async def test_filter_preview_and_options_keep_existing_ids(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Preview the actual filtered import and preserve IDs when editing it."""
+    zabbix.hosts.append({"hostid": "900", "name": "Router"})
+    zabbix.items[0]["tags"] = {"homeassistant": "yes"}
+    zabbix.items.append(item("900", hostid="900"))
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    result = await flow.async_configure(result["flow_id"], SETTINGS)
+    assert result["step_id"] == "scope"
+    result = await flow.async_configure(
+        result["flow_id"],
+        {"host_groups": ["2"], "tag_name": "homeassistant", "tag_value": "yes"},
+    )
+    assert result["step_id"] == "preview"
+    assert result["description_placeholders"] == {
+        "hosts": "1",
+        "numeric": "1",
+        "text": "0",
+        "triggers": "1",
+    }
+    assert not hass.config_entries.async_entries(DOMAIN)
+    assert any(
+        method == "item.get" and params.get("groupids") == ["2"] and params.get("tags")
+        for method, params in zabbix.calls
+    )
+    result = await flow.async_configure(result["flow_id"], {"edit_filters": True})
+    assert result["step_id"] == "scope"
+    result = await flow.async_configure(
+        result["flow_id"],
+        {"host_groups": ["2"], "tag_name": "homeassistant", "tag_value": "yes"},
+    )
+    result = await flow.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    entry = result["result"]
+    numeric = entity_id(hass, entry, "sensor", "item_200")
+    assert numeric and hass.states.get(numeric).state == "12.5"
+    assert entity_id(hass, entry, "sensor", "item_202") is None
+    assert entity_id(hass, entry, "sensor", "item_900") is None
+
+    zabbix.calls.clear()
+    await entry.runtime_data.async_refresh()
+    assert len(zabbix.calls) == 2
+    assert zabbix.calls[0][1]["itemids"] == ["200"]
+
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    assert result["step_id"] == "scope"
+    result = await options.async_configure(
+        result["flow_id"], {"host_groups": [], "tag_name": "", "tag_value": ""}
+    )
+    assert result["step_id"] == "preview"
+    await options.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    assert entity_id(hass, entry, "sensor", "item_200") == numeric
+    assert entity_id(hass, entry, "sensor", "item_900") is not None
+
+
+async def test_host_group_listing_is_optional(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Allow read-only roles without hostgroup.get to import their visible items."""
+    zabbix.denied_method = "hostgroup.get"
+    assert (await configure(hass))["type"] is FlowResultType.CREATE_ENTRY

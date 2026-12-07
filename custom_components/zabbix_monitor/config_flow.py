@@ -1,13 +1,23 @@
-"""Set up a Zabbix connection and replace expired API tokens."""
+"""Set up a Zabbix connection, choose imports, and replace expired tokens."""
 
 from __future__ import annotations
 
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
+)
 from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -15,7 +25,10 @@ from homeassistant.helpers.selector import (
 from yarl import URL
 
 from .api import (
+    ImportScope,
+    Snapshot,
     ZabbixAuthError,
+    ZabbixClient,
     ZabbixError,
     ZabbixPermissionError,
     ZabbixVersionError,
@@ -36,8 +49,101 @@ USER_SCHEMA = vol.Schema(
 )
 
 
-class ZabbixConfigFlow(ConfigFlow, domain=DOMAIN):
+class ImportSteps:
+    """Share filter and preview steps between setup and later configuration."""
+
+    hass: HomeAssistant
+    _client: ZabbixClient
+    _groups: dict[str, str] | None
+    _scope = ImportScope()
+    _preview: Snapshot
+
+    async def async_step_scope(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose which Zabbix entities to import."""
+        errors = {}
+        if user_input is not None:
+            self._scope = ImportScope.from_options(user_input)
+            if self._scope.tag_value and not self._scope.tag_name:
+                errors["tag_name"] = "tag_name_required"
+            else:
+                try:
+                    self._preview = await self._client.async_preview(self._scope)
+                except ZabbixError:
+                    errors["base"] = "preview_failed"
+                else:
+                    return await self.async_step_preview()
+
+        fields = {
+            vol.Optional("tag_name", default=self._scope.tag_name): TextSelector(),
+            vol.Optional("tag_value", default=self._scope.tag_value): TextSelector(),
+        }
+        if self._groups is not None or self._scope.group_ids:
+            groups = dict(self._groups or {})
+            for group_id in self._scope.group_ids:
+                groups.setdefault(group_id, group_id)
+            fields = {
+                vol.Optional(
+                    "host_groups", default=list(self._scope.group_ids)
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(value=group_id, label=name)
+                            for group_id, name in groups.items()
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                        multiple=True,
+                    )
+                ),
+                **fields,
+            }
+        return self.async_show_form(
+            step_id="scope", data_schema=vol.Schema(fields), errors=errors
+        )
+
+    async def async_step_preview(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Confirm the import or go back to edit the filters."""
+        if user_input is not None:
+            if user_input["edit_filters"]:
+                return await self.async_step_scope()
+            return self._finish_import()
+        items, triggers = self._preview.items, self._preview.triggers
+        numeric = sum(item.value_type in {"0", "3"} for item in items.values())
+        host_ids = {item.host_id for item in items.values()}
+        host_ids.update(trigger.host_ids[0] for trigger in triggers.values())
+        return self.async_show_form(
+            step_id="preview",
+            data_schema=vol.Schema({vol.Required("edit_filters", default=False): bool}),
+            description_placeholders={
+                "hosts": str(len(host_ids)),
+                "numeric": str(numeric),
+                "text": str(len(items) - numeric),
+                "triggers": str(len(triggers)),
+            },
+        )
+
+
+class ZabbixConfigFlow(ImportSteps, ConfigFlow, domain=DOMAIN):
     """Configure Zabbix from the Home Assistant UI."""
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> ZabbixOptionsFlow:
+        """Allow users to change their import scope."""
+        return ZabbixOptionsFlow()
+
+    @callback
+    def _finish_import(self) -> ConfigFlowResult:
+        url = self._connection[CONF_URL]
+        self._async_abort_entries_match({CONF_URL: url})
+        return self.async_create_entry(
+            title=f"Zabbix ({URL(url).parent.human_repr()})",
+            data=self._connection,
+            options=self._scope.as_options(),
+        )
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -56,13 +162,20 @@ class ZabbixConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_URL: url,
                     CONF_API_TOKEN: user_input[CONF_API_TOKEN].strip(),
                 }
-                if error := await self._async_connection_error(data):
+                client = make_client(self.hass, data)
+                if error := await self._async_connection_error(
+                    data[CONF_API_TOKEN], client
+                ):
                     errors["base"] = error
                 else:
-                    self._async_abort_entries_match({CONF_URL: url})
-                    return self.async_create_entry(
-                        title=f"Zabbix ({URL(url).parent.human_repr()})", data=data
-                    )
+                    try:
+                        self._groups = await client.async_host_groups()
+                    except ZabbixError:
+                        errors["base"] = "cannot_connect"
+                    else:
+                        self._connection = data
+                        self._client = client
+                        return await self.async_step_scope()
 
         suggested = {CONF_URL: user_input[CONF_URL]} if user_input else {}
         if user_input:
@@ -85,7 +198,9 @@ class ZabbixConfigFlow(ConfigFlow, domain=DOMAIN):
         errors = {}
         if user_input is not None:
             data = {**entry.data, CONF_API_TOKEN: user_input[CONF_API_TOKEN].strip()}
-            if error := await self._async_connection_error(data):
+            if error := await self._async_connection_error(
+                data[CONF_API_TOKEN], make_client(self.hass, data)
+            ):
                 errors["base"] = error
             else:
                 return self.async_update_reload_and_abort(entry, data=data)
@@ -95,14 +210,14 @@ class ZabbixConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def _async_connection_error(self, data: dict[str, Any]) -> str | None:
+    async def _async_connection_error(
+        self, token: str, client: ZabbixClient
+    ) -> str | None:
         """Translate API validation errors without exposing credential details."""
-        if not data[CONF_API_TOKEN] or any(
-            char.isspace() for char in data[CONF_API_TOKEN]
-        ):
+        if not token or any(char.isspace() for char in token):
             return "invalid_auth"
         try:
-            await make_client(self.hass, data).async_validate()
+            await client.async_validate()
         except ZabbixAuthError:
             return "invalid_auth"
         except ZabbixPermissionError:
@@ -112,3 +227,26 @@ class ZabbixConfigFlow(ConfigFlow, domain=DOMAIN):
         except ZabbixError:
             return "cannot_connect"
         return None
+
+
+class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
+    """Replace import filters while preserving the existing entry and entity IDs."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Load the latest group names before displaying the filter form."""
+        self._scope = ImportScope.from_options(self.config_entry.options)
+        self._client = make_client(self.hass, self.config_entry.data)
+        try:
+            await self._client.async_connect()
+            self._groups = await self._client.async_host_groups()
+        except ZabbixError:
+            return self.async_abort(reason="cannot_load_scope")
+        return await self.async_step_scope()
+
+    @callback
+    def _finish_import(self) -> ConfigFlowResult:
+        return self.async_create_entry(
+            data={**self.config_entry.options, **self._scope.as_options()}
+        )

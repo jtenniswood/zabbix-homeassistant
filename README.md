@@ -23,10 +23,11 @@ New items and triggers appear automatically. Home Assistant marks unsupported it
 1. Download **Zabbix Monitor** and restart Home Assistant when prompted.
 2. Go to **Settings → Devices & services → Add integration** and select **Zabbix Monitor**.
 3. Enter the URL you use to open Zabbix, for example `https://monitoring.example.com/zabbix`. A full URL ending in `api_jsonrpc.php` also works. Enter your API token and keep TLS verification enabled for a trusted HTTPS certificate.
-4. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
+4. Choose which host groups and item tags to import. Leave the filters blank to import everything visible to your token. Review the device and entity counts, then confirm.
+5. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
 
-For a large Zabbix installation, use a dedicated account with read access to the host groups you want Home Assistant to import. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
+To change the import later, choose **Configure** on the integration. Host groups select both items and triggers. An item tag also limits triggers to ones that use at least one matching item. The group picker requires `hostgroup.get`. When access to it is unavailable, you can still import all visible hosts or filter by item tag. Home Assistant checks for new hosts and items every five minutes and updates existing readings every minute. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
 
 ## Test an open pull request
 
-On a test Home Assistant instance, copy the entire `custom_components/zabbix_monitor` folder from the feature branch into the Home Assistant configuration directory under `custom_components/`. Restart Home Assistant and follow steps 2–4 above. Check one known numeric item and trigger against Zabbix and allow a minute for a change to appear. To remove the test build, delete the integration from **Devices & services**, remove its folder, and restart Home Assistant.
+On a test Home Assistant instance, copy the entire `custom_components/zabbix_monitor` folder from the feature branch into the Home Assistant configuration directory under `custom_components/`. Restart Home Assistant and follow steps 2–5 above. Check one known numeric item and trigger against Zabbix and allow a minute for a change to appear. To remove the test build, delete the integration from **Devices & services**, remove its folder, and restart Home Assistant.

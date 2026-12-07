@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from math import isfinite
+from time import monotonic
 from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
@@ -13,6 +15,8 @@ from yarl import URL
 ENDPOINT = "api_jsonrpc.php"
 TIMEOUT = ClientTimeout(total=30)
 BINARY_VALUE_TYPE = "5"
+INVENTORY_INTERVAL = 300
+READING_BATCH_SIZE = 500
 
 
 class ZabbixError(Exception):
@@ -56,6 +60,53 @@ def normalize_url(value: str) -> str:
 
 
 @dataclass(frozen=True)
+class ImportScope:
+    """Limit the import to chosen groups and optionally tagged items."""
+
+    group_ids: tuple[str, ...] = ()
+    tag_name: str = ""
+    tag_value: str = ""
+
+    @classmethod
+    def from_options(cls, options: Mapping[str, Any]) -> ImportScope:
+        """Use every visible item for entries without a saved filter."""
+        return cls(
+            tuple(options.get("host_groups", ())),
+            options.get("tag_name", "").strip(),
+            options.get("tag_value", "").strip(),
+        )
+
+    def as_options(self) -> dict[str, Any]:
+        """Serialize the selected scope for a config entry."""
+        return {
+            "host_groups": list(self.group_ids),
+            "tag_name": self.tag_name,
+            "tag_value": self.tag_value,
+        }
+
+    @property
+    def groups(self) -> dict[str, Any]:
+        """Return the Zabbix group filter, if selected."""
+        return {"groupids": list(self.group_ids)} if self.group_ids else {}
+
+    @property
+    def item_filters(self) -> dict[str, Any]:
+        """Use an exact tag name and value, or match any value if blank."""
+        if not self.tag_name:
+            return self.groups
+        return {
+            **self.groups,
+            "tags": [
+                {
+                    "tag": self.tag_name,
+                    "value": self.tag_value,
+                    "operator": 1 if self.tag_value else 4,
+                }
+            ],
+        }
+
+
+@dataclass(frozen=True)
 class Host:
     """A monitored Zabbix host."""
 
@@ -72,8 +123,9 @@ class Item:
     name: str
     key: str
     unit: str | None
-    supported: bool
-    value: float | int | str | None
+    value_type: str
+    supported: bool = True
+    value: float | int | str | None = None
 
 
 @dataclass(frozen=True)
@@ -96,16 +148,16 @@ class Snapshot:
     triggers: dict[str, Trigger]
 
 
-def item_value(row: dict[str, Any]) -> float | int | str | None:
+def item_value(row: dict[str, Any], value_type: str) -> float | int | str | None:
     """Distinguish a missing reading from a real zero or empty string."""
     if not int(row["lastclock"]):
         return None
     raw = str(row["lastvalue"])
     try:
-        if str(row["value_type"]) == "0":
+        if value_type == "0":
             value = float(raw)
             return value if isfinite(value) else None
-        if str(row["value_type"]) == "3":
+        if value_type == "3":
             return int(raw)
     except ValueError:
         return None
@@ -124,6 +176,9 @@ class ZabbixClient:
         self._token = token
         self._verify_ssl = verify_ssl
         self._use_bearer = False
+        self._inventory: tuple[dict[str, Host], dict[str, Item]] | None = None
+        self._inventory_at = 0.0
+        self._inventory_scope = ImportScope()
 
     async def async_connect(self) -> None:
         """Detect the authentication format used by the server."""
@@ -146,12 +201,48 @@ class ZabbixClient:
             self._async_rows("trigger.get", {"output": ["triggerid"], "limit": 1}),
         )
 
-    async def async_snapshot(self) -> Snapshot:
-        """Read hosts, current item values and current trigger states."""
-        host_rows, item_rows, trigger_rows = await asyncio.gather(
+    async def async_host_groups(self) -> dict[str, str] | None:
+        """List available groups, or return None if the role hides this method."""
+        try:
+            rows = await self._async_rows(
+                "hostgroup.get", {"output": ["groupid", "name"], "sortfield": "name"}
+            )
+        except ZabbixPermissionError:
+            return None
+        return {row["groupid"]: row["name"] for row in rows}
+
+    async def async_preview(self, scope: ImportScope) -> Snapshot:
+        """Count entities using discovery metadata without reading item values."""
+        hosts, items = await self._async_inventory(scope)
+        triggers = await self._async_triggers(scope, hosts, items)
+        return Snapshot(hosts, items, triggers)
+
+    async def async_snapshot(self, scope: ImportScope) -> Snapshot:
+        """Refresh the list of entities periodically and poll their latest readings."""
+        now = monotonic()
+        if (
+            self._inventory is None
+            or scope != self._inventory_scope
+            or now - self._inventory_at >= INVENTORY_INTERVAL
+        ):
+            self._inventory = await self._async_inventory(scope)
+            self._inventory_at = now
+            self._inventory_scope = scope
+        hosts, inventory = self._inventory
+        items, triggers = await asyncio.gather(
+            self._async_readings(inventory),
+            self._async_triggers(scope, hosts, inventory),
+        )
+        return Snapshot(hosts, items, triggers)
+
+    async def _async_inventory(
+        self, scope: ImportScope
+    ) -> tuple[dict[str, Host], dict[str, Item]]:
+        """Fetch filtered hosts and item definitions for discovery."""
+        host_rows, item_rows = await asyncio.gather(
             self._async_rows(
                 "host.get",
-                {"output": ["hostid", "name"], "monitored_hosts": True},
+                {"output": ["hostid", "name"], "monitored_hosts": True, **scope.groups},
             ),
             self._async_rows(
                 "item.get",
@@ -162,27 +253,11 @@ class ZabbixClient:
                         "name",
                         "key_",
                         "units",
-                        "state",
                         "value_type",
-                        "lastclock",
-                        "lastvalue",
                     ],
                     "monitored": True,
                     "webitems": True,
-                },
-            ),
-            self._async_rows(
-                "trigger.get",
-                {
-                    "output": [
-                        "triggerid",
-                        "description",
-                        "state",
-                        "priority",
-                        "value",
-                    ],
-                    "monitored": True,
-                    "selectHosts": ["hostid"],
+                    **scope.item_filters,
                 },
             ),
         )
@@ -192,10 +267,8 @@ class ZabbixClient:
             }
             items = {}
             for row in item_rows:
-                if (
-                    row["hostid"] not in hosts
-                    or str(row["value_type"]) == BINARY_VALUE_TYPE
-                ):
+                value_type = str(row["value_type"])
+                if row["hostid"] not in hosts or value_type == BINARY_VALUE_TYPE:
                     continue
                 item = Item(
                     id=row["itemid"],
@@ -203,15 +276,63 @@ class ZabbixClient:
                     name=row["name"],
                     key=row["key_"],
                     unit=(row["units"].removeprefix("!") or None)
-                    if str(row["value_type"]) in {"0", "3"}
+                    if value_type in {"0", "3"}
                     else None,
-                    supported=str(row["state"]) == "0",
-                    value=item_value(row),
+                    value_type=value_type,
                 )
                 items[item.id] = item
+        except (KeyError, TypeError, ValueError) as err:
+            raise ZabbixError(
+                "Unexpected inventory in the Zabbix API response"
+            ) from err
+        return hosts, items
 
-            triggers = {}
-            for row in trigger_rows:
+    async def _async_readings(self, inventory: dict[str, Item]) -> dict[str, Item]:
+        """Request only current reading fields in bounded batches."""
+        items = {}
+        ids = list(inventory)
+        try:
+            for start in range(0, len(ids), READING_BATCH_SIZE):
+                rows = await self._async_rows(
+                    "item.get",
+                    {
+                        "output": ["itemid", "state", "lastclock", "lastvalue"],
+                        "itemids": ids[start : start + READING_BATCH_SIZE],
+                        "monitored": True,
+                        "webitems": True,
+                    },
+                )
+                for row in rows:
+                    if (item := inventory.get(row["itemid"])) is not None:
+                        items[item.id] = replace(
+                            item,
+                            supported=str(row["state"]) == "0",
+                            value=item_value(row, item.value_type),
+                        )
+        except (KeyError, TypeError, ValueError) as err:
+            raise ZabbixError(
+                "Unexpected item readings in the Zabbix API response"
+            ) from err
+        return items
+
+    async def _async_triggers(
+        self, scope: ImportScope, hosts: dict[str, Host], items: dict[str, Item]
+    ) -> dict[str, Trigger]:
+        """Retrieve enabled triggers visible in the chosen scope."""
+        if not hosts or (scope.tag_name and not items):
+            return {}
+        params = {
+            "output": ["triggerid", "description", "state", "priority", "value"],
+            "monitored": True,
+            "selectHosts": ["hostid"],
+            **scope.groups,
+        }
+        if scope.tag_name:
+            params["itemids"] = list(items)
+        rows = await self._async_rows("trigger.get", params)
+        triggers = {}
+        try:
+            for row in rows:
                 host_ids = tuple(
                     sorted(
                         {
@@ -234,10 +355,8 @@ class ZabbixClient:
                 )
                 triggers[trigger.id] = trigger
         except (KeyError, TypeError, ValueError) as err:
-            raise ZabbixError(
-                "Unexpected monitoring data in the Zabbix API response"
-            ) from err
-        return Snapshot(hosts, items, triggers)
+            raise ZabbixError("Unexpected triggers in the Zabbix API response") from err
+        return triggers
 
     async def _async_rows(
         self, method: str, params: dict[str, Any]

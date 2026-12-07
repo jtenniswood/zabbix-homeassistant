@@ -13,7 +13,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import Snapshot, ZabbixAuthError, ZabbixClient, ZabbixError
+from .api import ImportScope, Snapshot, ZabbixAuthError, ZabbixClient, ZabbixError
 from .const import DOMAIN, UPDATE_INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,6 +45,7 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
             update_interval=UPDATE_INTERVAL,
             always_update=False,
         )
+        self.scope = ImportScope.from_options(entry.options)
         self.client = make_client(hass, entry.data)
 
     async def _async_setup(self) -> None:
@@ -57,7 +58,7 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
     async def _async_update_data(self) -> Snapshot:
         """Refresh all monitoring data in a single coordinator update."""
         try:
-            return await self.client.async_snapshot()
+            return await self.client.async_snapshot(self.scope)
         except ZabbixAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except ZabbixError as err:
