@@ -1,0 +1,35 @@
+name: Verify live Zabbix
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Zabbix ${{ matrix.version }} on containers
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["6.0", "7.4"]
+    env:
+      ZABBIX_VERSION: ${{ matrix.version }}
+      ZABBIX_LIVE_URL: http://127.0.0.1:8080/api_jsonrpc.php
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: .github/workflows/live-zabbix.yml
+      - run: docker compose -f tests/zabbix-compose.yml up -d
+      - run: python -m pip install pytest-homeassistant==2026.12.0 regex==2026.12.6
+      - run: python -m pytest -q -s tests/test_live_zabbix.py
+      - if: failure()
+        run: docker compose -f tests/zabbix-compose.yml logs --tail 150

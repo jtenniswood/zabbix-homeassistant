@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.util import dt as dt_util
 
-from .api import Trigger
+from .api import Item, Trigger
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
 
@@ -26,6 +31,17 @@ async def async_setup_entry(
         lambda trigger: ZabbixTriggerSensor(entry, trigger),
         async_add_entities,
     )
+    if entry.runtime_data.age_limits:
+        async_discover_entities(
+            entry,
+            lambda snapshot: {
+                item_id: item
+                for item_id, item in snapshot.items.items()
+                if item_id in entry.runtime_data.age_limits
+            },
+            lambda item: ZabbixStaleReadingSensor(entry, item),
+            async_add_entities,
+        )
 
 
 class ZabbixTriggerSensor(ZabbixEntity, BinarySensorEntity):
@@ -62,3 +78,59 @@ class ZabbixTriggerSensor(ZabbixEntity, BinarySensorEntity):
             "zabbix_severity": trigger.severity,
             "zabbix_host_ids": trigger.host_ids,
         }
+
+
+class ZabbixStaleReadingSensor(ZabbixEntity, BinarySensorEntity, RestoreEntity):
+    """Report a problem when an opted-in measurement exceeds its maximum age."""
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, entry: ZabbixConfigEntry, item: Item) -> None:
+        super().__init__(
+            entry,
+            entry.runtime_data.data.hosts[item.host_id],
+            "stale",
+            item.id,
+            f"{item.name} stale",
+        )
+        self._item_id = item.id
+        self._max_age = timedelta(hours=entry.runtime_data.age_limits[item.id])
+        self._restored_sample: datetime | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the known sample timestamp and track the passage of time."""
+        await super().async_added_to_hass()
+        if state := await self.async_get_last_state():
+            if (value := state.attributes.get("zabbix_last_measured")) and isinstance(
+                value, str
+            ):
+                self._restored_sample = dt_util.parse_datetime(value)
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, self.coordinator.poll_signal, self.async_write_ha_state
+            )
+        )
+
+    @property
+    def _latest_sample(self) -> datetime | None:
+        item = self.coordinator.data.items.get(self._item_id)
+        return (
+            item.last_measured if item and item.last_measured else self._restored_sample
+        )
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._item_id in self.coordinator.data.items
+
+    @property
+    def is_on(self) -> bool | None:
+        if (sample := self._latest_sample) is None:
+            return None
+        return dt_util.utcnow() - sample > self._max_age
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | float]:
+        attrs = {"maximum_age_hours": self._max_age.total_seconds() / 3600}
+        if (sample := self._latest_sample) is not None:
+            attrs["zabbix_last_measured"] = sample.isoformat()
+        return attrs

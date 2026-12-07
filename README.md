@@ -13,7 +13,7 @@ New items and triggers appear automatically. Home Assistant marks unsupported it
 ## Requirements
 
 - Home Assistant 2025.12 or later and Zabbix 6.0 or later.
-- A Zabbix API token for a user with **Read** access to the host groups you want to see. If the user's role restricts API methods, allow `host.get`, `item.get`, and `trigger.get`.
+- A Zabbix API token for a user with **Read** access to the host groups you want to see. If the user's role restricts API methods, allow `host.get` and `item.get`. Add `trigger.get` for per-trigger problem sensors.
 - A reachable Zabbix frontend URL from your Home Assistant instance. For Zabbix 7.2 and later, any reverse proxy in front of Zabbix must forward the `Authorization` header.
 
 ## Installation
@@ -23,10 +23,43 @@ New items and triggers appear automatically. Home Assistant marks unsupported it
 1. Download **Zabbix Monitor** and restart Home Assistant when prompted.
 2. Go to **Settings → Devices & services → Add integration** and select **Zabbix Monitor**.
 3. Enter the URL you use to open Zabbix, for example `https://monitoring.example.com/zabbix`. A full URL ending in `api_jsonrpc.php` also works. Enter your API token and keep TLS verification enabled for a trusted HTTPS certificate.
-4. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
+4. Choose which host groups and item tags to import. Leave the filters blank to import everything visible to your token. Review the device and entity counts, then confirm.
+5. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
 
-For a large Zabbix installation, use a dedicated account with read access to the host groups you want Home Assistant to import. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
+To change the import later, choose **Configure** on the integration. Host groups select both items and triggers. An item tag also limits triggers to ones that use at least one matching item. The group picker requires `hostgroup.get`. When access to it is unavailable, you can still import all visible hosts or filter by item tag. Home Assistant checks for new hosts and items every five minutes and updates existing readings every minute. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
+
+## Charts, counters, and value maps
+
+Recognized temperature, power, data-rate, and disk or memory size readings use Home Assistant's native units and measurement statistics. Energy and generic data-size items reserve statistics for a Zabbix item tag named `ha_state_class`. Give the tag a value such as `total_increasing` for an accumulating counter that can reset, or `measurement` for a reading that can move in both directions. Home Assistant's rules for the sensor type determine which state classes are available.
+
+Zabbix value maps add a `zabbix_display_value` attribute. For example, a UPS status of `1` might have the display value **On battery**. Use the original sensor value or the display attribute in automations.
+
+## Check reading freshness
+
+Open a sensor's attributes to see `zabbix_last_measured`, the timestamp Zabbix attached to the reading. The Zabbix instance device has a **Last successful connection** sensor, which keeps its last value during an outage.
+
+To alert on an aging reading, choose **Configure → Set a reading age limit** and select the item. For example, give a weekly backup eight days by setting a limit of 192 hours. Use the resulting stale reading sensor in an automation. Enter zero to remove the alert. If Zabbix has never supplied a sample timestamp, the stale sensor shows unknown. Zabbix's **Max history display period** setting determines how far back its latest-value API can see.
+
+## Monitor incidents
+
+Choose **Configure → Configure Zabbix incidents** to add **Open problems**, **Unacknowledged problems**, **Highest active severity**, and an **Incident activity** event entity. The open problem count includes links for the highest-priority problems in its attributes. This option uses the configured import scope and requires `problem.get` for the overview and `event.get` for activity.
+
+The activity entity publishes `opened` and `recovered` events. A recovered event includes a duration in seconds when Zabbix still has the matching records. You can use the entity in an automation even when a problem opens and closes between polls. The first connection starts tracking the current event position. Later refreshes resume from the saved position. The suppression option uses the status Zabbix returns when the event is read.
+
+## Track service availability
+
+Choose **Configure → Configure service availability**, select a Zabbix service-level agreement, and choose its services. Each selected service gets **Availability** and **Downtime budget** sensors for the current reporting period. Their attributes show the period and target. A negative budget means the allowed downtime has already been exceeded.
+
+The service metrics use the service permissions configured in Zabbix. Allow `sla.get`, `service.get`, and `sla.getsli` for the token's role. Home Assistant refreshes the selected agreements every five minutes, and Zabbix applies its configured schedule and excluded downtime.
+
+## Troubleshooting
+
+Use **Download diagnostics** from the integration's menu to see the Zabbix API version, polling health, import scope, and entity counts. Diagnostics omit connection details and item contents. Host renames follow Zabbix and preserve any name you set in Home Assistant. After a successful discovery refresh, you can remove a retired host from its device page.
 
 ## Test an open pull request
 
-On a test Home Assistant instance, copy the entire `custom_components/zabbix_monitor` folder from the feature branch into the Home Assistant configuration directory under `custom_components/`. Restart Home Assistant and follow steps 2–4 above. Check one known numeric item and trigger against Zabbix and allow a minute for a change to appear. To remove the test build, delete the integration from **Devices & services**, remove its folder, and restart Home Assistant.
+On a test Home Assistant instance, copy the entire `custom_components/zabbix_monitor` folder from the feature branch into the Home Assistant configuration directory under `custom_components/`. Restart Home Assistant and follow steps 2–5 above. Check one known numeric item and trigger against Zabbix and allow a minute for a change to appear. To remove the test build, delete the integration from **Devices & services**, remove its folder, and restart Home Assistant.
+
+## Repeat the live test
+
+The **Verify live Zabbix** GitHub workflow starts fresh Zabbix 6.0 and 7.4 containers, creates two host groups and a read-only user, and verifies that Home Assistant only imports the selected readings. It also reports import time, refresh time, and the Recorder database change for 60 numeric readings and 20 log-style text readings. To run locally, use the disposable services in `tests/zabbix-compose.yml`, set `ZABBIX_LIVE_URL=http://127.0.0.1:8080/api_jsonrpc.php`, and run `python -m pytest -q -s tests/test_live_zabbix.py` with the Home Assistant 2026.12 test package installed.

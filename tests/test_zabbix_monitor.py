@@ -6,8 +6,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from aiohttp import ClientConnectionError, ClientSession
 from homeassistant import config_entries
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    EVENT_STATE_CHANGED,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry, entity_registry
 
@@ -49,6 +55,30 @@ class FakeZabbix:
     denied_method = None
 
     def __init__(self) -> None:
+        self.groups = [
+            {"groupid": "2", "name": "NAS"},
+            {"groupid": "4", "name": "Network"},
+        ]
+        self.host_groups = {"100": "2", "900": "4"}
+        self.trigger_items = {"300": {"200"}, "301": {"900"}}
+        self.calls = []
+        self.problems = []
+        self.events = []
+        self.slas = [{"slaid": "50", "name": "Monthly reliability", "slo": "99.9"}]
+        self.services = [
+            {"serviceid": "91", "name": "Internet"},
+            {"serviceid": "92", "name": "Backup"},
+        ]
+        self.sli = {
+            "periods": [{"period_from": "1764547200", "period_to": "1767225600"}],
+            "serviceids": ["92", "91"],
+            "sli": [
+                [
+                    {"uptime": 1, "downtime": 5, "sli": 98.0, "error_budget": -52},
+                    {"uptime": 80, "downtime": 2, "sli": 99.8, "error_budget": -12},
+                ]
+            ],
+        }
         self.hosts = [{"hostid": "100", "name": "Office NAS"}]
         self.items = [
             item("200"),
@@ -98,15 +128,89 @@ class FakeZabbix:
                     "data": f'No permissions to call "{call}".',
                 }
             else:
-                rows = {
-                    "host.get": self.hosts,
-                    "item.get": self.items,
-                    "trigger.get": self.triggers,
-                }
-                rpc["result"] = rows[call]
+                self.calls.append((call, json["params"]))
+                rpc["result"] = (
+                    self.sli
+                    if call == "sla.getsli"
+                    else self.get_rows(call, json["params"])
+                )
 
         response.json.return_value = rpc
         return response
+
+    def get_rows(self, call, params):
+        """Apply the Zabbix filters that affect this fixture."""
+        rows = {
+            "host.get": self.hosts,
+            "hostgroup.get": self.groups,
+            "item.get": self.items,
+            "trigger.get": self.triggers,
+            "problem.get": self.problems,
+            "event.get": self.events,
+            "sla.get": self.slas,
+            "service.get": self.services,
+        }[call]
+        if groups := params.get("groupids"):
+            if call == "trigger.get":
+                rows = [
+                    row
+                    for row in rows
+                    if any(
+                        self.host_groups.get(host["hostid"]) in groups
+                        for host in row["hosts"]
+                    )
+                ]
+            else:
+                rows = [
+                    row for row in rows if self.host_groups.get(row["hostid"]) in groups
+                ]
+        if ids := params.get("itemids"):
+            if call == "trigger.get":
+                rows = [
+                    row
+                    for row in rows
+                    if self.trigger_items[row["triggerid"]].intersection(ids)
+                ]
+            else:
+                rows = [row for row in rows if row["itemid"] in ids]
+        if tags := params.get("tags"):
+            [tag] = tags
+            rows = [
+                row
+                for row in rows
+                if tag["tag"] in (item_tags := row.get("tags", {}))
+                and (tag["operator"] == 4 or item_tags[tag["tag"]] == tag["value"])
+            ]
+        if ids := params.get("eventids"):
+            rows = [row for row in rows if row["eventid"] in ids]
+        if eventid_from := params.get("eventid_from"):
+            rows = [row for row in rows if int(row["eventid"]) >= int(eventid_from)]
+        if params.get("sortfield") == "eventid":
+            rows = sorted(
+                rows,
+                key=lambda row: int(row["eventid"]),
+                reverse=params.get("sortorder") == "DESC",
+            )
+        return [
+            {key: row[key] for key in params["output"] if key in row}
+            | ({"hosts": row["hosts"]} if "selectHosts" in params else {})
+            | (
+                {
+                    "tags": [
+                        {"tag": tag, "value": value}
+                        for tag, value in row.get("tags", {}).items()
+                    ]
+                }
+                if params.get("selectTags")
+                else {}
+            )
+            | (
+                {"valuemap": row.get("valuemap", [])}
+                if params.get("selectValueMap")
+                else {}
+            )
+            for row in rows[: params.get("limit")]
+        ]
 
 
 @pytest.fixture
@@ -117,7 +221,7 @@ def zabbix():
         yield server
 
 
-async def configure(hass: HomeAssistant, **settings):
+async def configure(hass: HomeAssistant, *, scope=None, **settings):
     """Submit the integration's UI form."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": "user"}
@@ -126,6 +230,12 @@ async def configure(hass: HomeAssistant, **settings):
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {**SETTINGS, **settings}
     )
+    if result["type"] is FlowResultType.FORM and result["step_id"] == "scope":
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], scope or {}
+        )
+        assert result["step_id"] == "preview"
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
     return result
 
@@ -170,7 +280,8 @@ async def test_discovery_refresh_and_recovery(hass: HomeAssistant, zabbix: FakeZ
 
     zabbix.items = [item("200", lastvalue="9.5"), item("206", lastvalue="3")]
     zabbix.triggers[0]["value"] = "0"
-    await entry.runtime_data.async_refresh()
+    with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+        await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(numeric).state == "9.5"
     assert hass.states.get(unsampled).state == STATE_UNAVAILABLE
@@ -201,7 +312,7 @@ async def test_api_versions(hass: HomeAssistant, zabbix: FakeZabbix, version: st
 
 async def test_permission_error(hass: HomeAssistant, zabbix: FakeZabbix):
     """Tell the user when their Zabbix role blocks a required method."""
-    zabbix.denied_method = "trigger.get"
+    zabbix.denied_method = "item.get"
     result = await configure(hass)
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "insufficient_permissions"}
@@ -217,7 +328,8 @@ async def test_token_replacement(hass: HomeAssistant, zabbix: FakeZabbix):
     numeric = entity_id(hass, entry, "sensor", "item_200")
 
     zabbix.token = "replacement"
-    await entry.runtime_data.async_refresh()
+    with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+        await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(numeric).state == STATE_UNAVAILABLE
 
@@ -243,6 +355,415 @@ async def test_initially_empty_instance(hass: HomeAssistant, zabbix: FakeZabbix)
     assert entity_id(hass, entry, "sensor", "item_200") is None
 
     zabbix.hosts, zabbix.items, zabbix.triggers = hosts, items, triggers
-    await entry.runtime_data.async_refresh()
+    with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+        await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(entity_id(hass, entry, "sensor", "item_200")).state == "12.5"
+
+
+async def test_filter_preview_and_options_keep_existing_ids(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Preview the actual filtered import and preserve IDs when editing it."""
+    zabbix.hosts.append({"hostid": "900", "name": "Router"})
+    zabbix.items[0]["tags"] = {"homeassistant": "yes"}
+    zabbix.items.append(item("900", hostid="900"))
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    result = await flow.async_configure(result["flow_id"], SETTINGS)
+    assert result["step_id"] == "scope"
+    result = await flow.async_configure(
+        result["flow_id"],
+        {"host_groups": ["2"], "tag_name": "homeassistant", "tag_value": "yes"},
+    )
+    assert result["step_id"] == "preview"
+    assert result["description_placeholders"] == {
+        "hosts": "1",
+        "numeric": "1",
+        "text": "0",
+        "triggers": "1",
+    }
+    assert not hass.config_entries.async_entries(DOMAIN)
+    assert any(
+        method == "item.get" and params.get("groupids") == ["2"] and params.get("tags")
+        for method, params in zabbix.calls
+    )
+    result = await flow.async_configure(result["flow_id"], {"edit_filters": True})
+    assert result["step_id"] == "scope"
+    result = await flow.async_configure(
+        result["flow_id"],
+        {"host_groups": ["2"], "tag_name": "homeassistant", "tag_value": "yes"},
+    )
+    result = await flow.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    entry = result["result"]
+    numeric = entity_id(hass, entry, "sensor", "item_200")
+    assert numeric and hass.states.get(numeric).state == "12.5"
+    assert entity_id(hass, entry, "sensor", "item_202") is None
+    assert entity_id(hass, entry, "sensor", "item_900") is None
+
+    zabbix.calls.clear()
+    await entry.runtime_data.async_refresh()
+    assert len(zabbix.calls) == 2
+    assert zabbix.calls[0][1]["itemids"] == ["200"]
+
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    result = await options.async_configure(
+        result["flow_id"], {"next_step_id": "import_scope"}
+    )
+    assert result["step_id"] == "scope"
+    result = await options.async_configure(
+        result["flow_id"], {"host_groups": [], "tag_name": "", "tag_value": ""}
+    )
+    assert result["step_id"] == "preview"
+    await options.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    assert entity_id(hass, entry, "sensor", "item_200") == numeric
+    assert entity_id(hass, entry, "sensor", "item_900") is not None
+
+
+async def test_host_group_listing_is_optional(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Allow read-only roles without hostgroup.get to import their visible items."""
+    zabbix.denied_method = "hostgroup.get"
+    assert (await configure(hass))["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_sample_freshness_and_last_connection(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Keep server connection and measurement time separate, including during outages."""
+    from datetime import UTC, datetime, timedelta
+
+    old_sample = datetime(2025, 6, 15, tzinfo=UTC)
+    clock = old_sample + timedelta(hours=1)
+    zabbix.items[0]["lastclock"] = str(int(old_sample.timestamp()))
+    with patch(
+        "custom_components.zabbix_monitor.coordinator.dt_util.utcnow",
+        return_value=clock,
+    ):
+        entry = (await configure(hass))["result"]
+        source = entity_id(hass, entry, "sensor", "item_200")
+        last_poll = entity_id(hass, entry, "sensor", "diagnostic_last_poll")
+        assert (
+            hass.states.get(source).attributes["zabbix_last_measured"]
+            == old_sample.isoformat()
+        )
+        assert hass.states.get(last_poll).state == clock.isoformat()
+
+        options = hass.config_entries.options
+        result = await options.async_init(entry.entry_id)
+        result = await options.async_configure(
+            result["flow_id"], {"next_step_id": "freshness"}
+        )
+        result = await options.async_configure(result["flow_id"], {"item": "200"})
+        assert result["step_id"] == "age_limit"
+        await options.async_configure(result["flow_id"], {"hours": 2})
+        await hass.async_block_till_done()
+        stale = entity_id(hass, entry, "binary_sensor", "stale_200")
+        assert hass.states.get(stale).state == STATE_OFF
+
+    clock += timedelta(hours=2)
+    with patch(
+        "custom_components.zabbix_monitor.coordinator.dt_util.utcnow",
+        return_value=clock,
+    ):
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(stale).state == STATE_ON
+        assert hass.states.get(last_poll).state == clock.isoformat()
+
+    zabbix.offline = True
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(source).state == STATE_UNAVAILABLE
+    assert hass.states.get(last_poll).state == clock.isoformat()
+
+
+def incident(event_id, *, value="1", clock="100", recovery="0", suppressed="0"):
+    """Return the shared Zabbix event and problem fields."""
+    return {
+        "eventid": event_id,
+        "objectid": "300",
+        "name": "Storage down",
+        "clock": clock,
+        "severity": "4",
+        "acknowledged": "0",
+        "suppressed": suppressed,
+        "value": value,
+        "r_eventid": recovery,
+    }
+
+
+async def enable_incidents(hass, entry):
+    """Opt in to incident status and activity through the options UI."""
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], {"next_step_id": "incidents"}
+    )
+    await options.async_configure(result["flow_id"], {"import_incidents": True})
+    await hass.async_block_till_done()
+
+
+async def test_incident_overview_short_outage_and_cursor(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Catch a problem that opened and recovered between polls once."""
+    zabbix.events = [incident("400", suppressed="1")]
+    zabbix.problems = list(zabbix.events)
+    entry = (await configure(hass))["result"]
+    await enable_incidents(hass, entry)
+    overview = entity_id(hass, entry, "sensor", "incidents_open")
+    unacknowledged = entity_id(hass, entry, "sensor", "incidents_unacknowledged")
+    severity = entity_id(hass, entry, "sensor", "incidents_severity")
+    activity = entity_id(hass, entry, "event", "event_incidents")
+    assert hass.states.get(overview).state == "0"
+    assert hass.states.get(activity).state == STATE_UNKNOWN
+
+    seen = []
+    counts_at_delivery = []
+
+    @callback
+    def on_state(event):
+        if event.data["entity_id"] == activity and (state := event.data["new_state"]):
+            if state.attributes.get("event_type"):
+                seen.append(state.attributes)
+                counts_at_delivery.append(hass.states.get(overview).state)
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, on_state)
+    zabbix.events += [
+        incident("401", clock="115", recovery="402"),
+        incident("402", value="0", clock="140"),
+        incident("403", clock="145"),
+    ]
+    zabbix.problems = [zabbix.events[0], zabbix.events[-1]]
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+
+    assert [(event["event_type"], event["problem_id"]) for event in seen] == [
+        ("opened", "401"),
+        ("recovered", "401"),
+        ("opened", "403"),
+    ]
+    assert seen[1]["duration_seconds"] == 25
+    assert counts_at_delivery == ["1", "1", "1"]
+    assert hass.states.get(overview).state == "1"
+    assert hass.states.get(unacknowledged).state == "1"
+    assert hass.states.get(severity).state == "4"
+    assert (
+        hass.states.get(overview)
+        .attributes["problems"][0]["zabbix_url"]
+        .endswith("tr_events.php?triggerid=300&eventid=403")
+    )
+
+    seen.clear()
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    seen.clear()
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert not seen
+
+    zabbix.denied_method = "problem.get"
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(overview).state == STATE_UNAVAILABLE
+    assert hass.states.get(entity_id(hass, entry, "sensor", "item_200")).state == "12.5"
+
+
+async def test_metrics_only_role(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Keep current readings working for a token without trigger access."""
+    zabbix.denied_method = "trigger.get"
+    entry = (await configure(hass))["result"]
+    assert entity_id(hass, entry, "binary_sensor", "trigger_300") is None
+    assert hass.states.get(entity_id(hass, entry, "sensor", "item_200")).state == "12.5"
+
+
+async def test_native_sensor_metadata_and_value_labels(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Use native units and conservative statistics while preserving raw states."""
+    zabbix.items = [
+        item("200", units="W", lastvalue="17.5"),
+        item("201", units="°C"),
+        item("202", units="bps"),
+        item("203", units="B", key_="vfs.fs.size[/,free]"),
+        item("204", units="B", key_="net.if.out[eth0]"),
+        item("205", units="kWh"),
+        item("206", units="kWh") | {"tags": {"ha_state_class": "total_increasing"}},
+        item("207", units="", value_type="3", lastvalue="1")
+        | {
+            "valuemap": {
+                "mappings": [{"type": "0", "value": "1", "newvalue": "On battery"}]
+            }
+        },
+    ]
+    entry = (await configure(hass))["result"]
+
+    def attrs(item_id):
+        return hass.states.get(
+            entity_id(hass, entry, "sensor", f"item_{item_id}")
+        ).attributes
+
+    assert attrs("200")["device_class"] == "power"
+    assert attrs("200")["state_class"] == "measurement"
+    assert attrs("201")["device_class"] == "temperature"
+    assert attrs("202")["unit_of_measurement"] == "bit/s"
+    assert attrs("202")["device_class"] == "data_rate"
+    assert attrs("203")["state_class"] == "measurement"
+    assert attrs("204")["device_class"] == "data_size"
+    assert "state_class" not in attrs("204")
+    assert attrs("205")["device_class"] == "energy"
+    assert "state_class" not in attrs("205")
+    assert attrs("206")["state_class"] == "total_increasing"
+    assert attrs("207")["zabbix_display_value"] == "On battery"
+    assert hass.states.get(entity_id(hass, entry, "sensor", "item_207")).state == "1"
+
+
+async def test_host_rename_and_retirement(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Keep stable registry IDs and allow deliberate removal of a retired host."""
+    from custom_components.zabbix_monitor import async_remove_config_entry_device
+
+    entry = (await configure(hass))["result"]
+    numeric = entity_id(hass, entry, "sensor", "item_200")
+    device_id = entity_registry.async_get(hass).async_get(numeric).device_id
+    registry = device_registry.async_get(hass)
+    assert not await async_remove_config_entry_device(
+        hass, entry, registry.async_get(device_id)
+    )
+    registry.async_update_device(device_id, name_by_user="My NAS")
+
+    zabbix.hosts[0]["name"] = "Renamed NAS"
+    with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+        await entry.runtime_data.async_refresh()
+    device = registry.async_get(device_id)
+    assert device.name == "Renamed NAS"
+    assert device.name_by_user == "My NAS"
+    assert entity_id(hass, entry, "sensor", "item_200") == numeric
+
+    zabbix.hosts.clear()
+    zabbix.offline = True
+    await entry.runtime_data.async_refresh()
+    assert not await async_remove_config_entry_device(hass, entry, device)
+
+    zabbix.offline = False
+    with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+        await entry.runtime_data.async_refresh()
+    assert hass.states.get(numeric).state == STATE_UNAVAILABLE
+    assert await async_remove_config_entry_device(hass, entry, device)
+
+
+async def test_diagnostics_omit_connection_and_reading_data(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Expose configuration and poll counts without including private identifiers."""
+    import json
+
+    from custom_components.zabbix_monitor.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    entry = (await configure(hass))["result"]
+    data = await async_get_config_entry_diagnostics(hass, entry)
+    assert data["server_version"] == "8.0"
+    assert data["counts"]["items"] == 5
+    assert data["poll"]["last_success"]
+    assert data["poll"]["duration_ms"] >= 0
+    serialized = json.dumps(data)
+    for private in (
+        TOKEN,
+        FRONTEND,
+        "Office NAS",
+        "item[200]",
+        "Disk is full",
+        "A" * 400,
+    ):
+        assert private not in serialized
+
+
+async def test_service_availability_current_period_and_budget(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Use the service order Zabbix returns and preserve a negative error budget."""
+    entry = (await configure(hass))["result"]
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], {"next_step_id": "service_levels"}
+    )
+    result = await options.async_configure(result["flow_id"], {"sla": "50"})
+    assert result["description_placeholders"]["name"] == "Monthly reliability"
+    await options.async_configure(result["flow_id"], {"services": ["91", "92"]})
+    await hass.async_block_till_done()
+    assert any(
+        method == "sla.getsli"
+        and params == {"slaid": "50", "serviceids": ["91", "92"], "periods": 1}
+        for method, params in zabbix.calls
+    )
+
+    availability = entity_id(hass, entry, "sensor", "sla_50_91_availability")
+    budget = entity_id(hass, entry, "sensor", "sla_50_91_budget")
+    assert hass.states.get(availability).state == "99.8"
+    assert hass.states.get(availability).attributes["service_level_objective"] == 99.9
+    assert (
+        hass.states.get(availability).attributes["period_start"]
+        == "2025-12-01T00:00:00+00:00"
+    )
+    assert float(hass.states.get(budget).state) == -12
+    assert hass.states.get(budget).attributes["unit_of_measurement"] == "s"
+
+    zabbix.denied_method = "sla.getsli"
+    with patch(
+        "custom_components.zabbix_monitor.service_levels.monotonic", return_value=1e12
+    ):
+        await entry.runtime_data.async_refresh()
+    assert hass.states.get(availability).state == STATE_UNAVAILABLE
+    assert hass.states.get(entity_id(hass, entry, "sensor", "item_200")).state == "12.5"
+
+
+async def test_fresh_reading_does_not_emit_transient_stale_alert(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Evaluate the age limit against the sample returned by the current poll."""
+    from datetime import UTC, datetime, timedelta
+
+    old_sample = datetime(2025, 6, 15, tzinfo=UTC)
+    zabbix.items[0]["lastclock"] = str(int(old_sample.timestamp()))
+    initial_poll = old_sample + timedelta(hours=1)
+    with patch(
+        "custom_components.zabbix_monitor.coordinator.dt_util.utcnow",
+        return_value=initial_poll,
+    ):
+        entry = (await configure(hass))["result"]
+        options = hass.config_entries.options
+        result = await options.async_init(entry.entry_id)
+        result = await options.async_configure(
+            result["flow_id"], {"next_step_id": "freshness"}
+        )
+        result = await options.async_configure(result["flow_id"], {"item": "200"})
+        await options.async_configure(result["flow_id"], {"hours": 2})
+        await hass.async_block_till_done()
+
+    stale_id = entity_id(hass, entry, "binary_sensor", "stale_200")
+    assert hass.states.get(stale_id).state == STATE_OFF
+    alerts = []
+
+    @callback
+    def track_alerts(event):
+        if event.data["entity_id"] == stale_id:
+            new_state = event.data["new_state"]
+            if new_state is not None and new_state.state == STATE_ON:
+                alerts.append(new_state)
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, track_alerts)
+    next_poll = old_sample + timedelta(hours=3)
+    zabbix.items[0]["lastclock"] = str(int(next_poll.timestamp()))
+    with patch(
+        "custom_components.zabbix_monitor.coordinator.dt_util.utcnow",
+        return_value=next_poll,
+    ):
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+
+    assert hass.states.get(stale_id).state == STATE_OFF
+    assert not alerts

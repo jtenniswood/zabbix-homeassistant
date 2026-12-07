@@ -20,18 +20,124 @@
         "data": {
           "api_token": "New API token"
         }
+      },
+      "scope": {
+        "title": "Choose what to import",
+        "description": "Leave these fields blank to import everything your Zabbix token can see. Host groups limit both items and triggers. An item tag also limits triggers to those that use a matching item.",
+        "data": {
+          "host_groups": "Host groups",
+          "tag_name": "Item tag name",
+          "tag_value": "Item tag value"
+        },
+        "data_description": {
+          "host_groups": "Select one or more groups, or leave blank for all groups.",
+          "tag_name": "For example, homeassistant.",
+          "tag_value": "Leave blank to match any value for the given tag."
+        }
+      },
+      "preview": {
+        "title": "Review the Zabbix import",
+        "description": "Home Assistant will create entities on {hosts} devices. The selection includes {numeric} numeric sensors, {text} text or log sensors, and {triggers} problem sensors. Submit to confirm, or choose Edit filters to return to the selection.",
+        "data": {
+          "edit_filters": "Edit filters"
+        }
       }
     },
     "error": {
       "cannot_connect": "Could not read the Zabbix API. Check the URL, network access, and TLS certificate.",
-      "insufficient_permissions": "This token's Zabbix role needs access to host.get, item.get, and trigger.get.",
+      "insufficient_permissions": "This token's Zabbix role needs access to host.get and item.get.",
       "invalid_auth": "Zabbix rejected the API token. Check that it is valid and enabled.",
       "invalid_url": "Enter a valid HTTP or HTTPS Zabbix URL.",
-      "unsupported_version": "Zabbix 6.0 or later is required."
+      "unsupported_version": "Zabbix 6.0 or later is required.",
+      "tag_name_required": "Enter a tag name to filter by tag value.",
+      "preview_failed": "Could not load the import preview. Check the connection and try again."
     },
     "abort": {
       "already_configured": "This Zabbix URL is already configured.",
       "reauth_successful": "The Zabbix API token was updated."
+    }
+  },
+  "options": {
+    "step": {
+      "scope": {
+        "title": "Choose what to import",
+        "description": "Leave these fields blank to import everything your Zabbix token can see. Host groups limit both items and triggers. An item tag also limits triggers to those that use a matching item.",
+        "data": {
+          "host_groups": "Host groups",
+          "tag_name": "Item tag name",
+          "tag_value": "Item tag value"
+        },
+        "data_description": {
+          "host_groups": "Select one or more groups, or leave blank for all groups.",
+          "tag_name": "For example, homeassistant.",
+          "tag_value": "Leave blank to match any value for the given tag."
+        }
+      },
+      "preview": {
+        "title": "Review the Zabbix import",
+        "description": "Home Assistant will create entities on {hosts} devices. The selection includes {numeric} numeric sensors, {text} text or log sensors, and {triggers} problem sensors. Submit to confirm, or choose Edit filters to return to the selection.",
+        "data": {
+          "edit_filters": "Edit filters"
+        }
+      },
+      "init": {
+        "title": "Configure Zabbix Monitor",
+        "menu_options": {
+          "import_scope": "Change import filters",
+          "freshness": "Set a reading age limit",
+          "incidents": "Configure Zabbix incidents",
+          "service_levels": "Configure service availability"
+        }
+      },
+      "freshness": {
+        "title": "Choose a reading",
+        "description": "Add or update a stale reading alert for one imported item.",
+        "data": {
+          "item": "Zabbix item"
+        }
+      },
+      "age_limit": {
+        "title": "Set the maximum reading age",
+        "description": "The stale reading sensor reports a problem when the latest sample exceeds this age. Enter zero to remove the alert.",
+        "data": {
+          "hours": "Maximum age in hours"
+        }
+      },
+      "incidents": {
+        "title": "Configure Zabbix incidents",
+        "description": "Add an overview of current problems and enable home automations for new and recovered problems. Your Zabbix role needs permission to read problems and events.",
+        "data": {
+          "import_incidents": "Import Zabbix incidents",
+          "hide_suppressed": "Exclude suppressed problems"
+        },
+        "data_description": {
+          "hide_suppressed": "Hide problems Zabbix marks as suppressed, including those covered by maintenance."
+        }
+      },
+      "service_levels": {
+        "title": "Choose a service-level agreement",
+        "description": "Select a Zabbix agreement to configure sensors for its services.",
+        "data": {
+          "sla": "Service-level agreement"
+        }
+      },
+      "sla_services": {
+        "title": "Choose services to monitor",
+        "description": "Choose services covered by {name}. Clear the selection to remove this agreement's sensors.",
+        "data": {
+          "services": "Services"
+        }
+      }
+    },
+    "error": {
+      "tag_name_required": "Enter a tag name to filter by tag value.",
+      "preview_failed": "Could not load the import preview. Check the connection and try again."
+    },
+    "abort": {
+      "cannot_load_scope": "Could not load the Zabbix connection. Check that the server and API token still work.",
+      "no_items": "There are no imported Zabbix items to configure.",
+      "cannot_load_slas": "Could not read service-level agreements and services. Check the connection and the Zabbix role permissions.",
+      "no_slas": "There are no visible enabled service-level agreements in Zabbix."
     }
   }
 }

@@ -1,13 +1,26 @@
-"""Set up a Zabbix connection and replace expired API tokens."""
+"""Set up a Zabbix connection, choose imports, and replace expired tokens."""
 
 from __future__ import annotations
 
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
+)
 from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -15,7 +28,10 @@ from homeassistant.helpers.selector import (
 from yarl import URL
 
 from .api import (
+    ImportScope,
+    Snapshot,
     ZabbixAuthError,
+    ZabbixClient,
     ZabbixError,
     ZabbixPermissionError,
     ZabbixVersionError,
@@ -36,8 +52,101 @@ USER_SCHEMA = vol.Schema(
 )
 
 
-class ZabbixConfigFlow(ConfigFlow, domain=DOMAIN):
+class ImportSteps:
+    """Share filter and preview steps between setup and later configuration."""
+
+    hass: HomeAssistant
+    _client: ZabbixClient
+    _groups: dict[str, str] | None
+    _scope = ImportScope()
+    _preview: Snapshot
+
+    async def async_step_scope(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose which Zabbix entities to import."""
+        errors = {}
+        if user_input is not None:
+            self._scope = ImportScope.from_options(user_input)
+            if self._scope.tag_value and not self._scope.tag_name:
+                errors["tag_name"] = "tag_name_required"
+            else:
+                try:
+                    self._preview = await self._client.async_preview(self._scope)
+                except ZabbixError:
+                    errors["base"] = "preview_failed"
+                else:
+                    return await self.async_step_preview()
+
+        fields = {
+            vol.Optional("tag_name", default=self._scope.tag_name): TextSelector(),
+            vol.Optional("tag_value", default=self._scope.tag_value): TextSelector(),
+        }
+        if self._groups is not None or self._scope.group_ids:
+            groups = dict(self._groups or {})
+            for group_id in self._scope.group_ids:
+                groups.setdefault(group_id, group_id)
+            fields = {
+                vol.Optional(
+                    "host_groups", default=list(self._scope.group_ids)
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(value=group_id, label=name)
+                            for group_id, name in groups.items()
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                        multiple=True,
+                    )
+                ),
+                **fields,
+            }
+        return self.async_show_form(
+            step_id="scope", data_schema=vol.Schema(fields), errors=errors
+        )
+
+    async def async_step_preview(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Confirm the import or go back to edit the filters."""
+        if user_input is not None:
+            if user_input["edit_filters"]:
+                return await self.async_step_scope()
+            return self._finish_import()
+        items, triggers = self._preview.items, self._preview.triggers
+        numeric = sum(item.value_type in {"0", "3"} for item in items.values())
+        host_ids = {item.host_id for item in items.values()}
+        host_ids.update(trigger.host_ids[0] for trigger in triggers.values())
+        return self.async_show_form(
+            step_id="preview",
+            data_schema=vol.Schema({vol.Required("edit_filters", default=False): bool}),
+            description_placeholders={
+                "hosts": str(len(host_ids)),
+                "numeric": str(numeric),
+                "text": str(len(items) - numeric),
+                "triggers": str(len(triggers)),
+            },
+        )
+
+
+class ZabbixConfigFlow(ImportSteps, ConfigFlow, domain=DOMAIN):
     """Configure Zabbix from the Home Assistant UI."""
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> ZabbixOptionsFlow:
+        """Allow users to change their import scope."""
+        return ZabbixOptionsFlow()
+
+    @callback
+    def _finish_import(self) -> ConfigFlowResult:
+        url = self._connection[CONF_URL]
+        self._async_abort_entries_match({CONF_URL: url})
+        return self.async_create_entry(
+            title=f"Zabbix ({URL(url).parent.human_repr()})",
+            data=self._connection,
+            options=self._scope.as_options(),
+        )
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -56,13 +165,20 @@ class ZabbixConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_URL: url,
                     CONF_API_TOKEN: user_input[CONF_API_TOKEN].strip(),
                 }
-                if error := await self._async_connection_error(data):
+                client = make_client(self.hass, data)
+                if error := await self._async_connection_error(
+                    data[CONF_API_TOKEN], client
+                ):
                     errors["base"] = error
                 else:
-                    self._async_abort_entries_match({CONF_URL: url})
-                    return self.async_create_entry(
-                        title=f"Zabbix ({URL(url).parent.human_repr()})", data=data
-                    )
+                    try:
+                        self._groups = await client.async_host_groups()
+                    except ZabbixError:
+                        errors["base"] = "cannot_connect"
+                    else:
+                        self._connection = data
+                        self._client = client
+                        return await self.async_step_scope()
 
         suggested = {CONF_URL: user_input[CONF_URL]} if user_input else {}
         if user_input:
@@ -85,7 +201,9 @@ class ZabbixConfigFlow(ConfigFlow, domain=DOMAIN):
         errors = {}
         if user_input is not None:
             data = {**entry.data, CONF_API_TOKEN: user_input[CONF_API_TOKEN].strip()}
-            if error := await self._async_connection_error(data):
+            if error := await self._async_connection_error(
+                data[CONF_API_TOKEN], make_client(self.hass, data)
+            ):
                 errors["base"] = error
             else:
                 return self.async_update_reload_and_abort(entry, data=data)
@@ -95,14 +213,14 @@ class ZabbixConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def _async_connection_error(self, data: dict[str, Any]) -> str | None:
+    async def _async_connection_error(
+        self, token: str, client: ZabbixClient
+    ) -> str | None:
         """Translate API validation errors without exposing credential details."""
-        if not data[CONF_API_TOKEN] or any(
-            char.isspace() for char in data[CONF_API_TOKEN]
-        ):
+        if not token or any(char.isspace() for char in token):
             return "invalid_auth"
         try:
-            await make_client(self.hass, data).async_validate()
+            await client.async_validate()
         except ZabbixAuthError:
             return "invalid_auth"
         except ZabbixPermissionError:
@@ -112,3 +230,224 @@ class ZabbixConfigFlow(ConfigFlow, domain=DOMAIN):
         except ZabbixError:
             return "cannot_connect"
         return None
+
+
+class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
+    """Replace import filters while preserving the existing entry and entity IDs."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose what to configure."""
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=["import_scope", "freshness", "incidents", "service_levels"],
+        )
+
+    async def async_step_import_scope(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Load the latest group names before displaying the filter form."""
+        self._scope = ImportScope.from_options(self.config_entry.options)
+        self._client = make_client(self.hass, self.config_entry.data)
+        try:
+            await self._client.async_connect()
+            self._groups = await self._client.async_host_groups()
+        except ZabbixError:
+            return self.async_abort(reason="cannot_load_scope")
+        return await self.async_step_scope()
+
+    @callback
+    def _finish_import(self) -> ConfigFlowResult:
+        return self.async_create_entry(
+            data={**self.config_entry.options, **self._scope.as_options()}
+        )
+
+    async def async_step_freshness(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose one item whose freshness rule to edit."""
+        if user_input is not None:
+            self._age_item = user_input["item"]
+            return await self.async_step_age_limit()
+        coordinator = self.config_entry.runtime_data
+        snapshot = coordinator.data
+        items = {
+            item.id: f"{snapshot.hosts[item.host_id].name}: {item.name} ({item.key})"
+            for item in snapshot.items.values()
+        }
+        for item_id in self.config_entry.options.get("age_limits", {}):
+            items.setdefault(item_id, item_id)
+        if not items:
+            return self.async_abort(reason="no_items")
+        return self.async_show_form(
+            step_id="freshness",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("item"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=item_id, label=label)
+                                for item_id, label in sorted(
+                                    items.items(), key=lambda row: row[1].casefold()
+                                )
+                            ],
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_age_limit(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Set a positive age limit or remove an existing rule."""
+        limits = dict(self.config_entry.options.get("age_limits", {}))
+        if user_input is not None:
+            if age := user_input["hours"]:
+                limits[self._age_item] = age
+            else:
+                limits.pop(self._age_item, None)
+            return self.async_create_entry(
+                data={**self.config_entry.options, "age_limits": limits}
+            )
+        return self.async_show_form(
+            step_id="age_limit",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        "hours", default=limits.get(self._age_item, 0)
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0, max=8760, step=0.25, mode=NumberSelectorMode.BOX
+                        )
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_incidents(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose whether to retrieve problems and incident events."""
+        if user_input is not None:
+            return self.async_create_entry(
+                data={**self.config_entry.options, **user_input}
+            )
+        options = self.config_entry.options
+        return self.async_show_form(
+            step_id="incidents",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        "import_incidents",
+                        default=options.get("import_incidents", False),
+                    ): bool,
+                    vol.Required(
+                        "hide_suppressed", default=options.get("hide_suppressed", True)
+                    ): bool,
+                }
+            ),
+        )
+
+    async def async_step_service_levels(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose a service-level agreement to configure."""
+        if user_input is not None:
+            self._sla_id = user_input["sla"]
+            return await self.async_step_sla_services()
+        self._client = make_client(self.hass, self.config_entry.data)
+        saved = self.config_entry.options.get("service_levels", {})
+        self._slas = {sla_id: value["name"] for sla_id, value in saved.items()}
+        try:
+            await self._client.async_connect()
+            rows = await self._client.async_rows(
+                "sla.get",
+                {
+                    "output": ["slaid", "name"],
+                    "filter": {"status": 1},
+                    "sortfield": "name",
+                },
+            )
+        except ZabbixError:
+            if not self._slas:
+                return self.async_abort(reason="cannot_load_slas")
+        else:
+            self._slas.update({str(row["slaid"]): row["name"] for row in rows})
+        if not self._slas:
+            return self.async_abort(reason="no_slas")
+        return self.async_show_form(
+            step_id="service_levels",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("sla"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=sla_id, label=name)
+                                for sla_id, name in self._slas.items()
+                            ],
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_sla_services(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Save services linked to the selected agreement."""
+        selections = dict(self.config_entry.options.get("service_levels", {}))
+        if user_input is not None:
+            if services := user_input["services"]:
+                selections[self._sla_id] = {
+                    "name": self._slas[self._sla_id],
+                    "services": {
+                        service_id: self._sla_services[service_id]
+                        for service_id in services
+                    },
+                }
+            else:
+                selections.pop(self._sla_id, None)
+            return self.async_create_entry(
+                data={**self.config_entry.options, "service_levels": selections}
+            )
+
+        saved = selections.get(self._sla_id, {}).get("services", {})
+        self._sla_services = dict(saved)
+        try:
+            rows = await self._client.async_rows(
+                "service.get",
+                {
+                    "output": ["serviceid", "name"],
+                    "slaids": [self._sla_id],
+                    "sortfield": "name",
+                },
+            )
+        except ZabbixError:
+            if not saved:
+                return self.async_abort(reason="cannot_load_slas")
+        else:
+            self._sla_services.update(
+                {str(row["serviceid"]): row["name"] for row in rows}
+            )
+        return self.async_show_form(
+            step_id="sla_services",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional("services", default=list(saved)): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=service_id, label=name)
+                                for service_id, name in self._sla_services.items()
+                            ],
+                            multiple=True,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                }
+            ),
+            description_placeholders={"name": self._slas[self._sla_id]},
+        )
