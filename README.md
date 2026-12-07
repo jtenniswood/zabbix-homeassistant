@@ -1,0 +1,32 @@
+# Zabbix Monitor for Home Assistant
+
+Bring your Zabbix monitoring into Home Assistant dashboards and automations. Entities are grouped by Zabbix host, and Home Assistant refreshes them every minute.
+
+| Zabbix data | Home Assistant |
+| --- | --- |
+| Enabled numeric items (CPU load, ping time, disk space, and similar readings) | Numeric sensors with the unit supplied by Zabbix |
+| Enabled character, text, log, and JSON items | Sensors with the latest reading. For long readings, the state shows a preview and the full reading is available in the `zabbix_full_value` attribute |
+| Enabled Zabbix triggers | Problem binary sensors. **On** means Zabbix reports a problem. **Off** means the trigger is OK |
+
+New items and triggers appear automatically. Home Assistant marks unsupported items and readings it can no longer retrieve as unavailable. A new item without a sample shows as unknown. A trigger spanning several hosts appears once and lists the visible Zabbix host IDs in its attributes. The integration reads current monitoring data, including web scenario items. Zabbix keeps its historical records, configuration, and binary payloads.
+
+## Requirements
+
+- Home Assistant 2025.12 or later and Zabbix 6.0 or later.
+- A Zabbix API token for a user with **Read** access to the host groups you want to see. If the user's role restricts API methods, allow `host.get`, `item.get`, and `trigger.get`.
+- A reachable Zabbix frontend URL from your Home Assistant instance. For Zabbix 7.2 and later, any reverse proxy in front of Zabbix must forward the `Authorization` header.
+
+## Installation
+
+[Open Zabbix Monitor in Home Assistant](https://my.home-assistant.io/redirect/hacs_repository/?owner=jtenniswood&repository=zabbix-homeassistant&category=integration), or add `https://github.com/jtenniswood/zabbix-homeassistant` under **Custom repositories** as an **Integration**. On Home Assistant 2026.11 and later, use **Settings → Marketplace**. On earlier versions, use **HACS**.
+
+1. Download **Zabbix Monitor** and restart Home Assistant when prompted.
+2. Go to **Settings → Devices & services → Add integration** and select **Zabbix Monitor**.
+3. Enter the URL you use to open Zabbix, for example `https://monitoring.example.com/zabbix`. A full URL ending in `api_jsonrpc.php` also works. Enter your API token and keep TLS verification enabled for a trusted HTTPS certificate.
+4. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
+
+For a large Zabbix installation, use a dedicated account with read access to the host groups you want Home Assistant to import. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
+
+## Test an open pull request
+
+On a test Home Assistant instance, copy the entire `custom_components/zabbix_monitor` folder from the feature branch into the Home Assistant configuration directory under `custom_components/`. Restart Home Assistant and follow steps 2–4 above. Check one known numeric item and trigger against Zabbix and allow a minute for a change to appear. To remove the test build, delete the integration from **Devices & services**, remove its folder, and restart Home Assistant.

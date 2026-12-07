@@ -1,0 +1,52 @@
+name: Validate integration
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hacs:
+    name: HACS
+    runs-on: ubuntu-latest
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
+          comment: "false"
+
+  hassfest:
+    name: Hassfest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: home-assistant/actions/hassfest@master
+
+  test:
+    name: Home Assistant ${{ matrix.home-assistant }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - home-assistant: "2025.12"
+            python: "3.13"
+            test-package: pytest-homeassistant-custom-component==0.13.298
+            constraints: tests/constraints-ha-2025.12.txt
+          - home-assistant: "2026.12"
+            python: "3.14"
+            test-package: pytest-homeassistant==2026.12.0
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install "$TEST_PACKAGE"
+        env:
+          TEST_PACKAGE: ${{ matrix.test-package }}
+          PIP_CONSTRAINT: ${{ matrix.constraints }}
+      - run: python -m pytest -q

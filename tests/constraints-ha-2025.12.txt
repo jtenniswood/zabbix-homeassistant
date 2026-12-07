@@ -1,0 +1,2 @@
+# Home Assistant 2025.12 pins aiodns 3.5, which uses the pycares 4 API.
+pycares<5

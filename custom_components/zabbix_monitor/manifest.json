@@ -1,0 +1,13 @@
+{
+  "domain": "zabbix_monitor",
+  "name": "Zabbix Monitor",
+  "categories": ["computers_network.monitoring"],
+  "codeowners": ["@jtenniswood"],
+  "config_flow": true,
+  "connectivity": ["network"],
+  "documentation": "https://github.com/jtenniswood/zabbix-homeassistant#readme",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/jtenniswood/zabbix-homeassistant/issues",
+  "version": "0.1.0"
+}
