@@ -13,6 +13,8 @@ from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from yarl import URL
 
+from .metadata import ValueMapping, mapped_label
+
 ENDPOINT = "api_jsonrpc.php"
 TIMEOUT = ClientTimeout(total=30)
 BINARY_VALUE_TYPE = "5"
@@ -125,6 +127,9 @@ class Item:
     key: str
     unit: str | None
     value_type: str
+    tags: tuple[tuple[str, str], ...] = ()
+    mappings: tuple[ValueMapping, ...] = ()
+    display_value: str | None = None
     supported: bool = True
     value: float | int | str | None = None
     last_measured: datetime | None = None
@@ -260,6 +265,8 @@ class ZabbixClient:
                     "monitored": True,
                     "webitems": True,
                     **scope.item_filters,
+                    "selectTags": ["tag", "value"],
+                    "selectValueMap": "extend",
                 },
             ),
         )
@@ -272,6 +279,7 @@ class ZabbixClient:
                 value_type = str(row["value_type"])
                 if row["hostid"] not in hosts or value_type == BINARY_VALUE_TYPE:
                     continue
+                value_map = row.get("valuemap") or {}
                 item = Item(
                     id=row["itemid"],
                     host_id=row["hostid"],
@@ -281,6 +289,13 @@ class ZabbixClient:
                     if value_type in {"0", "3"}
                     else None,
                     value_type=value_type,
+                    tags=tuple(
+                        (tag["tag"], tag["value"]) for tag in row.get("tags", ())
+                    ),
+                    mappings=tuple(
+                        ValueMapping(str(rule["type"]), rule["value"], rule["newvalue"])
+                        for rule in value_map.get("mappings", ())
+                    ),
                 )
                 items[item.id] = item
         except (KeyError, TypeError, ValueError) as err:
@@ -313,10 +328,20 @@ class ZabbixClient:
                             self._last_samples[item.id] = datetime.fromtimestamp(
                                 timestamp, UTC
                             )
+                        value = item_value(row, item.value_type)
                         items[item.id] = replace(
                             item,
                             supported=str(row["state"]) == "0",
-                            value=item_value(row, item.value_type),
+                            value=value,
+                            display_value=(
+                                mapped_label(
+                                    str(row["lastvalue"]),
+                                    item.value_type in {"0", "3"},
+                                    item.mappings,
+                                )
+                                if value is not None and item.mappings
+                                else None
+                            ),
                             last_measured=self._last_samples.get(item.id),
                         )
         except (KeyError, OverflowError, TypeError, ValueError) as err:

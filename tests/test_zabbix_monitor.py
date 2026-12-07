@@ -173,6 +173,21 @@ class FakeZabbix:
         return [
             {key: row[key] for key in params["output"] if key in row}
             | ({"hosts": row["hosts"]} if "selectHosts" in params else {})
+            | (
+                {
+                    "tags": [
+                        {"tag": tag, "value": value}
+                        for tag, value in row.get("tags", {}).items()
+                    ]
+                }
+                if params.get("selectTags")
+                else {}
+            )
+            | (
+                {"valuemap": row.get("valuemap", [])}
+                if params.get("selectValueMap")
+                else {}
+            )
             for row in rows[: params.get("limit")]
         ]
 
@@ -538,3 +553,44 @@ async def test_metrics_only_role(hass: HomeAssistant, zabbix: FakeZabbix):
     entry = (await configure(hass))["result"]
     assert entity_id(hass, entry, "binary_sensor", "trigger_300") is None
     assert hass.states.get(entity_id(hass, entry, "sensor", "item_200")).state == "12.5"
+
+
+async def test_native_sensor_metadata_and_value_labels(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Use native units and conservative statistics while preserving raw states."""
+    zabbix.items = [
+        item("200", units="W", lastvalue="17.5"),
+        item("201", units="°C"),
+        item("202", units="bps"),
+        item("203", units="B", key_="vfs.fs.size[/,free]"),
+        item("204", units="B", key_="net.if.out[eth0]"),
+        item("205", units="kWh"),
+        item("206", units="kWh") | {"tags": {"ha_state_class": "total_increasing"}},
+        item("207", units="", value_type="3", lastvalue="1")
+        | {
+            "valuemap": {
+                "mappings": [{"type": "0", "value": "1", "newvalue": "On battery"}]
+            }
+        },
+    ]
+    entry = (await configure(hass))["result"]
+
+    def attrs(item_id):
+        return hass.states.get(
+            entity_id(hass, entry, "sensor", f"item_{item_id}")
+        ).attributes
+
+    assert attrs("200")["device_class"] == "power"
+    assert attrs("200")["state_class"] == "measurement"
+    assert attrs("201")["device_class"] == "temperature"
+    assert attrs("202")["unit_of_measurement"] == "bit/s"
+    assert attrs("202")["device_class"] == "data_rate"
+    assert attrs("203")["state_class"] == "measurement"
+    assert attrs("204")["device_class"] == "data_size"
+    assert "state_class" not in attrs("204")
+    assert attrs("205")["device_class"] == "energy"
+    assert "state_class" not in attrs("205")
+    assert attrs("206")["state_class"] == "total_increasing"
+    assert attrs("207")["zabbix_display_value"] == "On battery"
+    assert hass.states.get(entity_id(hass, entry, "sensor", "item_207")).state == "1"

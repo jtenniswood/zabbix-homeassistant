@@ -28,6 +28,12 @@ New items and triggers appear automatically. Home Assistant marks unsupported it
 
 To change the import later, choose **Configure** on the integration. Host groups select both items and triggers. An item tag also limits triggers to ones that use at least one matching item. The group picker requires `hostgroup.get`. When access to it is unavailable, you can still import all visible hosts or filter by item tag. Home Assistant checks for new hosts and items every five minutes and updates existing readings every minute. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
 
+## Charts, counters, and value maps
+
+Recognized temperature, power, data-rate, and disk or memory size readings use Home Assistant's native units and measurement statistics. Energy and generic data-size items reserve statistics for a Zabbix item tag named `ha_state_class`. Give the tag a value such as `total_increasing` for an accumulating counter that can reset, or `measurement` for a reading that can move in both directions. Home Assistant's rules for the sensor type determine which state classes are available.
+
+Zabbix value maps add a `zabbix_display_value` attribute. For example, a UPS status of `1` might have the display value **On battery**. Use the original sensor value or the display attribute in automations.
+
 ## Check reading freshness
 
 Open a sensor's attributes to see `zabbix_last_measured`, the timestamp Zabbix attached to the reading. The Zabbix instance device has a **Last successful connection** sensor, which keeps its last value during an outage.

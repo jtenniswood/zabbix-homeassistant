@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
 from homeassistant.const import MAX_LENGTH_STATE_STATE, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -13,6 +17,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .api import Host, Item
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
+from .metadata import SensorMetadata, sensor_metadata
 
 FULL_VALUE = "zabbix_full_value"
 LAST_MEASURED = "zabbix_last_measured"
@@ -72,9 +77,27 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         return value
 
     @property
+    def _metadata(self) -> SensorMetadata:
+        if (item := self._item) is None:
+            return SensorMetadata(None)
+        return sensor_metadata(
+            item.unit, item.key, item.tags, item.value_type in {"0", "3"}
+        )
+
+    @property
     def native_unit_of_measurement(self) -> str | None:
-        """Use the unit supplied by Zabbix for numeric items."""
-        return self._item.unit if self._item else None
+        """Use Home Assistant's spelling of recognized Zabbix units."""
+        return self._metadata.unit
+
+    @property
+    def device_class(self) -> SensorDeviceClass | None:
+        """Use native display and conversion for recognized types."""
+        return self._metadata.device_class
+
+    @property
+    def state_class(self) -> SensorStateClass | None:
+        """Use statistics only for readings with known semantics."""
+        return self._metadata.state_class
 
     @property
     def extra_state_attributes(self) -> dict[str, str]:
@@ -82,6 +105,8 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         if (item := self._item) is None:
             return {}
         attributes = {"zabbix_key": item.key}
+        if item.display_value is not None:
+            attributes["zabbix_display_value"] = item.display_value
         if item.last_measured is not None:
             attributes[LAST_MEASURED] = item.last_measured.isoformat()
         if isinstance(item.value, str) and len(item.value) > MAX_LENGTH_STATE_STATE:
