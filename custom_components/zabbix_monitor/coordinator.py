@@ -10,7 +10,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -98,5 +98,12 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
         if self.service_levels is not None:
             await self.service_levels.async_refresh()
         self.last_refresh_ms = round((perf_counter() - started) * 1000)
-        async_dispatcher_send(self.hass, self.poll_signal)
         return data
+
+    @callback
+    def _async_refresh_finished(self) -> None:
+        """Notify poll listeners after the coordinator has published the new data."""
+        if self.last_update_success:
+            async_dispatcher_send(self.hass, self.poll_signal)
+            if self.incidents is not None:
+                self.hass.loop.call_soon(self.incidents.async_dispatch_events)

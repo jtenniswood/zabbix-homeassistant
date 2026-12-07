@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from yarl import URL
@@ -78,6 +78,7 @@ class IncidentMonitor:
         self._cursor: int | None = None
         self._tracked: set[str] = set()
         self._loaded = False
+        self._pending_events: list[tuple[str, dict[str, str | int]]] = []
 
     def url(self, problem: Incident) -> str:
         """Link directly to the incident's details in Zabbix."""
@@ -221,9 +222,18 @@ class IncidentMonitor:
         if cursor != self._cursor or tracked != self._tracked:
             await self._async_save(cursor, tracked)
 
-        for _, action, attributes in sorted(
-            events, key=lambda event: (event[0], event[1])
-        ):
+        self._pending_events.extend(
+            (action, attributes)
+            for _, action, attributes in sorted(
+                events, key=lambda event: (event[0], event[1])
+            )
+        )
+
+    @callback
+    def async_dispatch_events(self) -> None:
+        """Deliver committed events after Home Assistant has updated entity states."""
+        pending, self._pending_events = self._pending_events, []
+        for action, attributes in pending:
             async_dispatcher_send(self.hass, self.signal, action, attributes)
 
     async def _async_save(self, cursor: int, tracked: set[str]) -> None:

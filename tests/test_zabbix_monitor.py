@@ -522,12 +522,14 @@ async def test_incident_overview_short_outage_and_cursor(
     assert hass.states.get(activity).state == STATE_UNKNOWN
 
     seen = []
+    counts_at_delivery = []
 
     @callback
     def on_state(event):
         if event.data["entity_id"] == activity and (state := event.data["new_state"]):
             if state.attributes.get("event_type"):
                 seen.append(state.attributes)
+                counts_at_delivery.append(hass.states.get(overview).state)
 
     hass.bus.async_listen(EVENT_STATE_CHANGED, on_state)
     zabbix.events += [
@@ -545,6 +547,7 @@ async def test_incident_overview_short_outage_and_cursor(
         ("opened", "403"),
     ]
     assert seen[1]["duration_seconds"] == 25
+    assert counts_at_delivery == ["1", "1", "1"]
     assert hass.states.get(overview).state == "1"
     assert hass.states.get(unacknowledged).state == "1"
     assert hass.states.get(severity).state == "4"
@@ -716,3 +719,51 @@ async def test_service_availability_current_period_and_budget(
         await entry.runtime_data.async_refresh()
     assert hass.states.get(availability).state == STATE_UNAVAILABLE
     assert hass.states.get(entity_id(hass, entry, "sensor", "item_200")).state == "12.5"
+
+
+async def test_fresh_reading_does_not_emit_transient_stale_alert(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Evaluate the age limit against the sample returned by the current poll."""
+    from datetime import UTC, datetime, timedelta
+
+    old_sample = datetime(2025, 6, 15, tzinfo=UTC)
+    zabbix.items[0]["lastclock"] = str(int(old_sample.timestamp()))
+    initial_poll = old_sample + timedelta(hours=1)
+    with patch(
+        "custom_components.zabbix_monitor.coordinator.dt_util.utcnow",
+        return_value=initial_poll,
+    ):
+        entry = (await configure(hass))["result"]
+        options = hass.config_entries.options
+        result = await options.async_init(entry.entry_id)
+        result = await options.async_configure(
+            result["flow_id"], {"next_step_id": "freshness"}
+        )
+        result = await options.async_configure(result["flow_id"], {"item": "200"})
+        await options.async_configure(result["flow_id"], {"hours": 2})
+        await hass.async_block_till_done()
+
+    stale_id = entity_id(hass, entry, "binary_sensor", "stale_200")
+    assert hass.states.get(stale_id).state == STATE_OFF
+    alerts = []
+
+    @callback
+    def track_alerts(event):
+        if event.data["entity_id"] == stale_id:
+            new_state = event.data["new_state"]
+            if new_state is not None and new_state.state == STATE_ON:
+                alerts.append(new_state)
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, track_alerts)
+    next_poll = old_sample + timedelta(hours=3)
+    zabbix.items[0]["lastclock"] = str(int(next_poll.timestamp()))
+    with patch(
+        "custom_components.zabbix_monitor.coordinator.dt_util.utcnow",
+        return_value=next_poll,
+    ):
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+
+    assert hass.states.get(stale_id).state == STATE_OFF
+    assert not alerts
