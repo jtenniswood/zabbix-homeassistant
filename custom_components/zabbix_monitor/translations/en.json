@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Zabbix",
+        "description": "Enter your Zabbix frontend address and an API token. The token's user needs read access to the host groups you want to import.",
+        "data": {
+          "url": "Zabbix URL",
+          "api_token": "API token",
+          "verify_ssl": "Verify TLS certificate"
+        },
+        "data_description": {
+          "url": "For example, https://monitoring.example.com/zabbix. You can also paste the full api_jsonrpc.php URL.",
+          "verify_ssl": "Leave enabled for HTTPS servers with a trusted certificate."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Replace the Zabbix API token",
+        "description": "Enter a valid API token for {name}.",
+        "data": {
+          "api_token": "New API token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not read the Zabbix API. Check the URL, network access, and TLS certificate.",
+      "insufficient_permissions": "This token's Zabbix role needs access to host.get, item.get, and trigger.get.",
+      "invalid_auth": "Zabbix rejected the API token. Check that it is valid and enabled.",
+      "invalid_url": "Enter a valid HTTP or HTTPS Zabbix URL.",
+      "unsupported_version": "Zabbix 6.0 or later is required."
+    },
+    "abort": {
+      "already_configured": "This Zabbix URL is already configured.",
+      "reauth_successful": "The Zabbix API token was updated."
+    }
+  }
+}
