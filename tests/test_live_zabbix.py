@@ -21,7 +21,6 @@ pytestmark = [
         not LIVE_URL, reason="requires the local Zabbix test containers"
     ),
     pytest.mark.enable_socket,
-    pytest.mark.usefixtures("enable_custom_integrations"),
 ]
 NUMERIC_ITEMS = 60
 LOG_ITEMS = 20
@@ -203,7 +202,7 @@ async def send_readings(value):
         await writer.wait_closed()
 
 
-async def test_live_device_workload(recorder_mock, hass):
+async def test_live_device_workload(recorder_mock, hass, enable_custom_integrations):
     """Install through the UI, read real samples, then measure refresh and storage."""
     from pytest_homeassistant.components.recorder.common import (
         async_wait_recording_done,

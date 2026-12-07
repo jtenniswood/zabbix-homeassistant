@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import MAX_LENGTH_STATE_STATE, EntityCategory
+from homeassistant.const import (
+    MAX_LENGTH_STATE_STATE,
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -18,6 +23,7 @@ from .api import Host, Item
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
 from .metadata import SensorMetadata, sensor_metadata
+from .service_levels import ServiceLevel
 
 FULL_VALUE = "zabbix_full_value"
 LAST_MEASURED = "zabbix_last_measured"
@@ -44,6 +50,19 @@ async def async_setup_entry(
                     entry, "unacknowledged", "Unacknowledged problems"
                 ),
                 ZabbixIncidentSensor(entry, "severity", "Highest active severity"),
+            ]
+        )
+
+    if entry.runtime_data.service_levels is not None:
+        async_add_entities(
+            [
+                ZabbixServiceLevelSensor(entry, sla_id, service_id, suffix, name, kind)
+                for sla_id, selection in entry.runtime_data.service_levels.selections.items()
+                for service_id, name in selection["services"].items()
+                for suffix, kind in (
+                    ("Availability", "availability"),
+                    ("Downtime budget", "budget"),
+                )
             ]
         )
 
@@ -203,4 +222,69 @@ class ZabbixIncidentSensor(ZabbixEntity, SensorEntity):
                 }
                 for problem in problems[:20]
             ]
+        }
+
+
+class ZabbixServiceLevelSensor(ZabbixEntity, SensorEntity):
+    """Expose Zabbix's reported availability and remaining downtime budget."""
+
+    def __init__(
+        self,
+        entry: ZabbixConfigEntry,
+        sla_id: str,
+        service_id: str,
+        suffix: str,
+        name: str,
+        kind: str,
+    ) -> None:
+        self._monitor = entry.runtime_data.service_levels
+        agreement = self._monitor.selections[sla_id]["name"]
+        super().__init__(
+            entry,
+            Host("server", entry.title),
+            "sla",
+            f"{sla_id}_{service_id}_{kind}",
+            f"{name} {suffix} ({agreement})",
+        )
+        self._key = sla_id, service_id
+        self._kind = kind
+        if kind == "budget":
+            self._attr_device_class = SensorDeviceClass.DURATION
+            self._attr_native_unit_of_measurement = UnitOfTime.SECONDS
+        else:
+            self._attr_native_unit_of_measurement = PERCENTAGE
+
+    async def async_added_to_hass(self) -> None:
+        """Listen for service-level updates independent of item values."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, self.coordinator.poll_signal, self.async_write_ha_state
+            )
+        )
+
+    @property
+    def _level(self) -> ServiceLevel | None:
+        return self._monitor.data.get(self._key)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._level is not None
+
+    @property
+    def native_value(self) -> float | int | None:
+        if (level := self._level) is None:
+            return None
+        return (
+            level.availability if self._kind == "availability" else level.budget_seconds
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | float]:
+        if (level := self._level) is None:
+            return {}
+        return {
+            "service_level_objective": level.objective,
+            "period_start": datetime.fromtimestamp(level.period_start, UTC).isoformat(),
+            "period_end": datetime.fromtimestamp(level.period_end, UTC).isoformat(),
         }

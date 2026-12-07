@@ -85,7 +85,8 @@
         "menu_options": {
           "import_scope": "Change import filters",
           "freshness": "Set a reading age limit",
-          "incidents": "Configure Zabbix incidents"
+          "incidents": "Configure Zabbix incidents",
+          "service_levels": "Configure service availability"
         }
       },
       "freshness": {
@@ -112,6 +113,20 @@
         "data_description": {
           "hide_suppressed": "Hide problems Zabbix marks as suppressed, including those covered by maintenance."
         }
+      },
+      "service_levels": {
+        "title": "Choose a service-level agreement",
+        "description": "Select a Zabbix agreement to configure sensors for its services.",
+        "data": {
+          "sla": "Service-level agreement"
+        }
+      },
+      "sla_services": {
+        "title": "Choose services to monitor",
+        "description": "Choose services covered by {name}. Clear the selection to remove this agreement's sensors.",
+        "data": {
+          "services": "Services"
+        }
       }
     },
     "error": {
@@ -120,7 +135,9 @@
     },
     "abort": {
       "cannot_load_scope": "Could not load the Zabbix connection. Check that the server and API token still work.",
-      "no_items": "There are no imported Zabbix items to configure."
+      "no_items": "There are no imported Zabbix items to configure.",
+      "cannot_load_slas": "Could not read service-level agreements and services. Check the connection and the Zabbix role permissions.",
+      "no_slas": "There are no visible enabled service-level agreements in Zabbix."
     }
   }
 }

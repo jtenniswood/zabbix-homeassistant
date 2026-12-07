@@ -46,6 +46,12 @@ Choose **Configure → Configure Zabbix incidents** to add **Open problems**, **
 
 The activity entity publishes `opened` and `recovered` events. A recovered event includes a duration in seconds when Zabbix still has the matching records. You can use the entity in an automation even when a problem opens and closes between polls. The first connection starts tracking the current event position. Later refreshes resume from the saved position. The suppression option uses the status Zabbix returns when the event is read.
 
+## Track service availability
+
+Choose **Configure → Configure service availability**, select a Zabbix service-level agreement, and choose its services. Each selected service gets **Availability** and **Downtime budget** sensors for the current reporting period. Their attributes show the period and target. A negative budget means the allowed downtime has already been exceeded.
+
+The service metrics use the service permissions configured in Zabbix. Allow `sla.get`, `service.get`, and `sla.getsli` for the token's role. Home Assistant refreshes the selected agreements every five minutes, and Zabbix applies its configured schedule and excluded downtime.
+
 ## Troubleshooting
 
 Use **Download diagnostics** from the integration's menu to see the Zabbix API version, polling health, import scope, and entity counts. Diagnostics omit connection details and item contents. Host renames follow Zabbix and preserve any name you set in Home Assistant. After a successful discovery refresh, you can remove a retired host from its device page.

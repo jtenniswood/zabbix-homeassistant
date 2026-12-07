@@ -403,6 +403,17 @@ class ZabbixClient:
             raise ZabbixError("Unexpected triggers in the Zabbix API response") from err
         return triggers
 
+    async def async_service_level(
+        self, sla_id: str, service_ids: list[str]
+    ) -> dict[str, Any]:
+        """Read the most recent SLA reporting period."""
+        result = await self._async_call(
+            "sla.getsli", {"slaid": sla_id, "serviceids": service_ids, "periods": 1}
+        )
+        if not isinstance(result, dict):
+            raise ZabbixError("Unexpected result for sla.getsli")
+        return result
+
     async def async_rows(
         self, method: str, params: dict[str, Any]
     ) -> list[dict[str, Any]]:

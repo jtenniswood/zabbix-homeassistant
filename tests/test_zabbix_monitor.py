@@ -64,6 +64,21 @@ class FakeZabbix:
         self.calls = []
         self.problems = []
         self.events = []
+        self.slas = [{"slaid": "50", "name": "Monthly reliability", "slo": "99.9"}]
+        self.services = [
+            {"serviceid": "91", "name": "Internet"},
+            {"serviceid": "92", "name": "Backup"},
+        ]
+        self.sli = {
+            "periods": [{"period_from": "1764547200", "period_to": "1767225600"}],
+            "serviceids": ["92", "91"],
+            "sli": [
+                [
+                    {"uptime": 1, "downtime": 5, "sli": 98.0, "error_budget": -52},
+                    {"uptime": 80, "downtime": 2, "sli": 99.8, "error_budget": -12},
+                ]
+            ],
+        }
         self.hosts = [{"hostid": "100", "name": "Office NAS"}]
         self.items = [
             item("200"),
@@ -114,7 +129,11 @@ class FakeZabbix:
                 }
             else:
                 self.calls.append((call, json["params"]))
-                rpc["result"] = self.get_rows(call, json["params"])
+                rpc["result"] = (
+                    self.sli
+                    if call == "sla.getsli"
+                    else self.get_rows(call, json["params"])
+                )
 
         response.json.return_value = rpc
         return response
@@ -128,6 +147,8 @@ class FakeZabbix:
             "trigger.get": self.triggers,
             "problem.get": self.problems,
             "event.get": self.events,
+            "sla.get": self.slas,
+            "service.get": self.services,
         }[call]
         if groups := params.get("groupids"):
             if call == "trigger.get":
@@ -655,3 +676,43 @@ async def test_diagnostics_omit_connection_and_reading_data(
         "A" * 400,
     ):
         assert private not in serialized
+
+
+async def test_service_availability_current_period_and_budget(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Use the service order Zabbix returns and preserve a negative error budget."""
+    entry = (await configure(hass))["result"]
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], {"next_step_id": "service_levels"}
+    )
+    result = await options.async_configure(result["flow_id"], {"sla": "50"})
+    assert result["description_placeholders"]["name"] == "Monthly reliability"
+    await options.async_configure(result["flow_id"], {"services": ["91", "92"]})
+    await hass.async_block_till_done()
+    assert any(
+        method == "sla.getsli"
+        and params == {"slaid": "50", "serviceids": ["91", "92"], "periods": 1}
+        for method, params in zabbix.calls
+    )
+
+    availability = entity_id(hass, entry, "sensor", "sla_50_91_availability")
+    budget = entity_id(hass, entry, "sensor", "sla_50_91_budget")
+    assert hass.states.get(availability).state == "99.8"
+    assert hass.states.get(availability).attributes["service_level_objective"] == 99.9
+    assert (
+        hass.states.get(availability).attributes["period_start"]
+        == "2025-12-01T00:00:00+00:00"
+    )
+    assert float(hass.states.get(budget).state) == -12
+    assert hass.states.get(budget).attributes["unit_of_measurement"] == "s"
+
+    zabbix.denied_method = "sla.getsli"
+    with patch(
+        "custom_components.zabbix_monitor.service_levels.monotonic", return_value=1e12
+    ):
+        await entry.runtime_data.async_refresh()
+    assert hass.states.get(availability).state == STATE_UNAVAILABLE
+    assert hass.states.get(entity_id(hass, entry, "sensor", "item_200")).state == "12.5"

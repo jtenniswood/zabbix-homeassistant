@@ -30,6 +30,9 @@ async def async_get_config_entry_diagnostics(
             "item_tag_filter_enabled": bool(coordinator.scope.tag_name),
             "exact_tag_value": bool(coordinator.scope.tag_value),
             "freshness_rules": len(coordinator.age_limits),
+            "service_level_agreements": len(coordinator.service_levels.selections)
+            if coordinator.service_levels is not None
+            else 0,
             "incidents_enabled": coordinator.incidents is not None,
             "ignore_suppressed": coordinator.incidents.hide_suppressed
             if coordinator.incidents is not None

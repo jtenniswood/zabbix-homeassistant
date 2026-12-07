@@ -20,6 +20,7 @@ from homeassistant.util import dt as dt_util
 from .api import ImportScope, Snapshot, ZabbixAuthError, ZabbixClient, ZabbixError
 from .const import DOMAIN, UPDATE_INTERVAL
 from .incidents import IncidentMonitor
+from .service_levels import ServiceLevelMonitor
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,6 +71,11 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
             else None
         )
 
+        selections = entry.options.get("service_levels", {})
+        self.service_levels = (
+            ServiceLevelMonitor(self.client, selections) if selections else None
+        )
+
     async def _async_setup(self) -> None:
         """Prepare the client before the first poll."""
         try:
@@ -89,6 +95,8 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
         self.last_success_at = dt_util.utcnow()
         if self.incidents is not None:
             await self.incidents.async_refresh(data, events_ready=self.events_ready)
+        if self.service_levels is not None:
+            await self.service_levels.async_refresh()
         self.last_refresh_ms = round((perf_counter() - started) * 1000)
         async_dispatcher_send(self.hass, self.poll_signal)
         return data

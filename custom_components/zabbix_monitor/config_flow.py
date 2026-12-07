@@ -240,7 +240,8 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Choose what to configure."""
         return self.async_show_menu(
-            step_id="init", menu_options=["import_scope", "freshness", "incidents"]
+            step_id="init",
+            menu_options=["import_scope", "freshness", "incidents", "service_levels"],
         )
 
     async def async_step_import_scope(
@@ -348,4 +349,105 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
                     ): bool,
                 }
             ),
+        )
+
+    async def async_step_service_levels(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose a service-level agreement to configure."""
+        if user_input is not None:
+            self._sla_id = user_input["sla"]
+            return await self.async_step_sla_services()
+        self._client = make_client(self.hass, self.config_entry.data)
+        saved = self.config_entry.options.get("service_levels", {})
+        self._slas = {sla_id: value["name"] for sla_id, value in saved.items()}
+        try:
+            await self._client.async_connect()
+            rows = await self._client.async_rows(
+                "sla.get",
+                {
+                    "output": ["slaid", "name"],
+                    "filter": {"status": 1},
+                    "sortfield": "name",
+                },
+            )
+        except ZabbixError:
+            if not self._slas:
+                return self.async_abort(reason="cannot_load_slas")
+        else:
+            self._slas.update({str(row["slaid"]): row["name"] for row in rows})
+        if not self._slas:
+            return self.async_abort(reason="no_slas")
+        return self.async_show_form(
+            step_id="service_levels",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("sla"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=sla_id, label=name)
+                                for sla_id, name in self._slas.items()
+                            ],
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_sla_services(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Save services linked to the selected agreement."""
+        selections = dict(self.config_entry.options.get("service_levels", {}))
+        if user_input is not None:
+            if services := user_input["services"]:
+                selections[self._sla_id] = {
+                    "name": self._slas[self._sla_id],
+                    "services": {
+                        service_id: self._sla_services[service_id]
+                        for service_id in services
+                    },
+                }
+            else:
+                selections.pop(self._sla_id, None)
+            return self.async_create_entry(
+                data={**self.config_entry.options, "service_levels": selections}
+            )
+
+        saved = selections.get(self._sla_id, {}).get("services", {})
+        self._sla_services = dict(saved)
+        try:
+            rows = await self._client.async_rows(
+                "service.get",
+                {
+                    "output": ["serviceid", "name"],
+                    "slaids": [self._sla_id],
+                    "sortfield": "name",
+                },
+            )
+        except ZabbixError:
+            if not saved:
+                return self.async_abort(reason="cannot_load_slas")
+        else:
+            self._sla_services.update(
+                {str(row["serviceid"]): row["name"] for row in rows}
+            )
+        return self.async_show_form(
+            step_id="sla_services",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional("services", default=list(saved)): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=service_id, label=name)
+                                for service_id, name in self._sla_services.items()
+                            ],
+                            multiple=True,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                }
+            ),
+            description_placeholders={"name": self._slas[self._sla_id]},
         )
