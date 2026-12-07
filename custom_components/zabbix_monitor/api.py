@@ -182,6 +182,7 @@ class ZabbixClient:
         self._url = url
         self._token = token
         self._verify_ssl = verify_ssl
+        self.api_version: str | None = None
         self._use_bearer = False
         self._inventory: tuple[dict[str, Host], dict[str, Item]] | None = None
         self._inventory_at = 0.0
@@ -198,6 +199,7 @@ class ZabbixClient:
             raise ZabbixError("Invalid Zabbix API version response") from err
         if version < (6, 0):
             raise ZabbixVersionError("Zabbix 6.0 or newer is required")
+        self.api_version = f"{version[0]}.{version[1]}"
         self._use_bearer = version >= (7, 2)
 
     async def async_validate(self) -> None:

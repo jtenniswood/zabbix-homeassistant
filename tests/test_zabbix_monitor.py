@@ -594,3 +594,64 @@ async def test_native_sensor_metadata_and_value_labels(
     assert attrs("206")["state_class"] == "total_increasing"
     assert attrs("207")["zabbix_display_value"] == "On battery"
     assert hass.states.get(entity_id(hass, entry, "sensor", "item_207")).state == "1"
+
+
+async def test_host_rename_and_retirement(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Keep stable registry IDs and allow deliberate removal of a retired host."""
+    from custom_components.zabbix_monitor import async_remove_config_entry_device
+
+    entry = (await configure(hass))["result"]
+    numeric = entity_id(hass, entry, "sensor", "item_200")
+    device_id = entity_registry.async_get(hass).async_get(numeric).device_id
+    registry = device_registry.async_get(hass)
+    assert not await async_remove_config_entry_device(
+        hass, entry, registry.async_get(device_id)
+    )
+    registry.async_update_device(device_id, name_by_user="My NAS")
+
+    zabbix.hosts[0]["name"] = "Renamed NAS"
+    with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+        await entry.runtime_data.async_refresh()
+    device = registry.async_get(device_id)
+    assert device.name == "Renamed NAS"
+    assert device.name_by_user == "My NAS"
+    assert entity_id(hass, entry, "sensor", "item_200") == numeric
+
+    zabbix.hosts.clear()
+    zabbix.offline = True
+    await entry.runtime_data.async_refresh()
+    assert not await async_remove_config_entry_device(hass, entry, device)
+
+    zabbix.offline = False
+    with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+        await entry.runtime_data.async_refresh()
+    assert hass.states.get(numeric).state == STATE_UNAVAILABLE
+    assert await async_remove_config_entry_device(hass, entry, device)
+
+
+async def test_diagnostics_omit_connection_and_reading_data(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Expose configuration and poll counts without including private identifiers."""
+    import json
+
+    from custom_components.zabbix_monitor.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    entry = (await configure(hass))["result"]
+    data = await async_get_config_entry_diagnostics(hass, entry)
+    assert data["server_version"] == "8.0"
+    assert data["counts"]["items"] == 5
+    assert data["poll"]["last_success"]
+    assert data["poll"]["duration_ms"] >= 0
+    serialized = json.dumps(data)
+    for private in (
+        TOKEN,
+        FRONTEND,
+        "Office NAS",
+        "item[200]",
+        "Disk is full",
+        "A" * 400,
+    ):
+        assert private not in serialized

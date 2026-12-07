@@ -46,6 +46,14 @@ Choose **Configure → Configure Zabbix incidents** to add **Open problems**, **
 
 The activity entity publishes `opened` and `recovered` events. A recovered event includes a duration in seconds when Zabbix still has the matching records. You can use the entity in an automation even when a problem opens and closes between polls. The first connection starts tracking the current event position. Later refreshes resume from the saved position. The suppression option uses the status Zabbix returns when the event is read.
 
+## Troubleshooting
+
+Use **Download diagnostics** from the integration's menu to see the Zabbix API version, polling health, import scope, and entity counts. Diagnostics omit connection details and item contents. Host renames follow Zabbix and preserve any name you set in Home Assistant. After a successful discovery refresh, you can remove a retired host from its device page.
+
 ## Test an open pull request
 
 On a test Home Assistant instance, copy the entire `custom_components/zabbix_monitor` folder from the feature branch into the Home Assistant configuration directory under `custom_components/`. Restart Home Assistant and follow steps 2–5 above. Check one known numeric item and trigger against Zabbix and allow a minute for a change to appear. To remove the test build, delete the integration from **Devices & services**, remove its folder, and restart Home Assistant.
+
+## Repeat the live test
+
+The **Verify live Zabbix** GitHub workflow starts fresh Zabbix 6.0 and 7.4 containers, creates two host groups and a read-only user, and verifies that Home Assistant only imports the selected readings. It also reports import time, refresh time, and the Recorder database change for 60 numeric readings and 20 log-style text readings. To run locally, use the disposable services in `tests/zabbix-compose.yml`, set `ZABBIX_LIVE_URL=http://127.0.0.1:8080/api_jsonrpc.php`, and run `python -m pytest -q -s tests/test_live_zabbix.py` with the Home Assistant 2026.12 test package installed.

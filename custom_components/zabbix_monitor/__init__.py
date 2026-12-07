@@ -1,8 +1,13 @@
 """Import Zabbix monitoring data into Home Assistant."""
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry
+from homeassistant.helpers.storage import Store
 
+from .api import Host
+from .const import DOMAIN
 from .coordinator import ZabbixConfigEntry, ZabbixCoordinator
 
 PLATFORMS = (Platform.SENSOR, Platform.BINARY_SENSOR, Platform.EVENT)
@@ -15,9 +20,61 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> bo
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     coordinator.events_ready = True
+
+    registry = device_registry.async_get(hass)
+    known_hosts: dict[str, Host] = {}
+    prefix = f"{entry.entry_id}_"
+
+    @callback
+    def sync_host_names() -> None:
+        nonlocal known_hosts
+        if not coordinator.last_update_success or coordinator.data.hosts == known_hosts:
+            return
+        known_hosts = coordinator.data.hosts
+        for device in device_registry.async_entries_for_config_entry(
+            registry, entry.entry_id
+        ):
+            for domain, identifier in device.identifiers:
+                if (
+                    domain == DOMAIN
+                    and identifier.startswith(prefix)
+                    and (host := known_hosts.get(identifier.removeprefix(prefix)))
+                    is not None
+                    and device.name != host.name
+                ):
+                    registry.async_update_device(device.id, name=host.name)
+
+    sync_host_names()
+    entry.async_on_unload(coordinator.async_add_listener(sync_host_names))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> bool:
     """Unload the platforms and their update listeners."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant,
+    entry: ZabbixConfigEntry,
+    device: device_registry.DeviceEntry,
+) -> bool:
+    """Allow removal of hosts absent from a successfully refreshed inventory."""
+    if entry.state is not ConfigEntryState.LOADED:
+        return False
+    coordinator = entry.runtime_data
+    if not coordinator.last_update_success:
+        return False
+    prefix = f"{entry.entry_id}_"
+    return any(
+        domain == DOMAIN
+        and identifier.startswith(prefix)
+        and (host_id := identifier.removeprefix(prefix)).isdecimal()
+        and host_id not in coordinator.data.hosts
+        for domain, identifier in device.identifiers
+    )
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> None:
+    """Remove the saved event position when the integration is deleted."""
+    await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.incidents").async_remove()

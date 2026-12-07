@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from datetime import datetime
+from time import perf_counter
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -52,6 +53,7 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
         self.scope = ImportScope.from_options(entry.options)
         self.age_limits: dict[str, float] = entry.options.get("age_limits", {})
         self.last_success_at: datetime | None = None
+        self.last_refresh_ms: int | None = None
         self.poll_signal = f"{DOMAIN}_poll_{entry.entry_id}"
         self.client = make_client(hass, entry.data)
         self.events_ready = False
@@ -77,6 +79,7 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
 
     async def _async_update_data(self) -> Snapshot:
         """Refresh all monitoring data in a single coordinator update."""
+        started = perf_counter()
         try:
             data = await self.client.async_snapshot(self.scope)
         except ZabbixAuthError as err:
@@ -86,5 +89,6 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
         self.last_success_at = dt_util.utcnow()
         if self.incidents is not None:
             await self.incidents.async_refresh(data, events_ready=self.events_ready)
+        self.last_refresh_ms = round((perf_counter() - started) * 1000)
         async_dispatcher_send(self.hass, self.poll_signal)
         return data
