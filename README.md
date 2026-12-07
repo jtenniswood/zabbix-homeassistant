@@ -13,7 +13,7 @@ New items and triggers appear automatically. Home Assistant marks unsupported it
 ## Requirements
 
 - Home Assistant 2025.12 or later and Zabbix 6.0 or later.
-- A Zabbix API token for a user with **Read** access to the host groups you want to see. If the user's role restricts API methods, allow `host.get`, `item.get`, and `trigger.get`.
+- A Zabbix API token for a user with **Read** access to the host groups you want to see. If the user's role restricts API methods, allow `host.get` and `item.get`. Add `trigger.get` for per-trigger problem sensors.
 - A reachable Zabbix frontend URL from your Home Assistant instance. For Zabbix 7.2 and later, any reverse proxy in front of Zabbix must forward the `Authorization` header.
 
 ## Installation
@@ -33,6 +33,12 @@ To change the import later, choose **Configure** on the integration. Host groups
 Open a sensor's attributes to see `zabbix_last_measured`, the timestamp Zabbix attached to the reading. The Zabbix instance device has a **Last successful connection** sensor, which keeps its last value during an outage.
 
 To alert on an aging reading, choose **Configure → Set a reading age limit** and select the item. For example, give a weekly backup eight days by setting a limit of 192 hours. Use the resulting stale reading sensor in an automation. Enter zero to remove the alert. If Zabbix has never supplied a sample timestamp, the stale sensor shows unknown. Zabbix's **Max history display period** setting determines how far back its latest-value API can see.
+
+## Monitor incidents
+
+Choose **Configure → Configure Zabbix incidents** to add **Open problems**, **Unacknowledged problems**, **Highest active severity**, and an **Incident activity** event entity. The open problem count includes links for the highest-priority problems in its attributes. This option uses the configured import scope and requires `problem.get` for the overview and `event.get` for activity.
+
+The activity entity publishes `opened` and `recovered` events. A recovered event includes a duration in seconds when Zabbix still has the matching records. You can use the entity in an automation even when a problem opens and closes between polls. The first connection starts tracking the current event position. Later refreshes resume from the saved position. The suppression option uses the status Zabbix returns when the event is read.
 
 ## Test an open pull request
 

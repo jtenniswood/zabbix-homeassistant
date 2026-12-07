@@ -240,7 +240,7 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Choose what to configure."""
         return self.async_show_menu(
-            step_id="init", menu_options=["import_scope", "freshness"]
+            step_id="init", menu_options=["import_scope", "freshness", "incidents"]
         )
 
     async def async_step_import_scope(
@@ -322,6 +322,30 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
                             min=0, max=8760, step=0.25, mode=NumberSelectorMode.BOX
                         )
                     ),
+                }
+            ),
+        )
+
+    async def async_step_incidents(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose whether to retrieve problems and incident events."""
+        if user_input is not None:
+            return self.async_create_entry(
+                data={**self.config_entry.options, **user_input}
+            )
+        options = self.config_entry.options
+        return self.async_show_form(
+            step_id="incidents",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        "import_incidents",
+                        default=options.get("import_incidents", False),
+                    ): bool,
+                    vol.Required(
+                        "hide_suppressed", default=options.get("hide_suppressed", True)
+                    ): bool,
                 }
             ),
         )

@@ -31,6 +31,16 @@ async def async_setup_entry(
         async_add_entities,
     )
     async_add_entities([ZabbixLastPollSensor(entry)])
+    if entry.runtime_data.incidents is not None:
+        async_add_entities(
+            [
+                ZabbixIncidentSensor(entry, "open", "Open problems"),
+                ZabbixIncidentSensor(
+                    entry, "unacknowledged", "Unacknowledged problems"
+                ),
+                ZabbixIncidentSensor(entry, "severity", "Highest active severity"),
+            ]
+        )
 
 
 class ZabbixItemSensor(ZabbixEntity, SensorEntity):
@@ -109,3 +119,63 @@ class ZabbixLastPollSensor(ZabbixEntity, SensorEntity):
     @property
     def native_value(self) -> datetime | None:
         return self.coordinator.last_success_at
+
+
+class ZabbixIncidentSensor(ZabbixEntity, SensorEntity):
+    """Summarize incidents while sharing the instance's poll notifications."""
+
+    _attr_device_class = None
+    _attr_entity_category = None
+    _unrecorded_attributes = frozenset({"problems"})
+
+    def __init__(self, entry: ZabbixConfigEntry, summary: str, name: str) -> None:
+        super().__init__(entry, Host("server", entry.title), "incidents", summary, name)
+        self._summary = summary
+        self._incidents = entry.runtime_data.incidents
+
+    async def async_added_to_hass(self) -> None:
+        """Refresh when either the connection status or incident overview changes."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, self.coordinator.poll_signal, self.async_write_ha_state
+            )
+        )
+
+    @property
+    def available(self) -> bool:
+        return self._incidents.data is not None and (
+            self.coordinator.last_update_success
+        )
+
+    @property
+    def native_value(self) -> int | None:
+        if (problems := self._incidents.data) is None:
+            return None
+        if self._summary == "severity":
+            return max((problem.severity for problem in problems), default=None)
+        if self._summary == "unacknowledged":
+            return sum(not problem.acknowledged for problem in problems)
+        return len(problems)
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        if self._summary != "open" or not self._incidents.data:
+            return {}
+        problems = sorted(
+            self._incidents.data,
+            key=lambda problem: (problem.severity, problem.opened_at),
+            reverse=True,
+        )
+        return {
+            "problems": [
+                {
+                    "name": problem.name,
+                    "severity": problem.severity,
+                    "acknowledged": problem.acknowledged,
+                    "suppressed": problem.suppressed,
+                    "zabbix_url": self._incidents.url(problem),
+                }
+                for problem in problems[:20]
+            ]
+        }

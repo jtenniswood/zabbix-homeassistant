@@ -6,8 +6,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from aiohttp import ClientConnectionError, ClientSession
 from homeassistant import config_entries
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    EVENT_STATE_CHANGED,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry, entity_registry
 
@@ -56,6 +62,8 @@ class FakeZabbix:
         self.host_groups = {"100": "2", "900": "4"}
         self.trigger_items = {"300": {"200"}, "301": {"900"}}
         self.calls = []
+        self.problems = []
+        self.events = []
         self.hosts = [{"hostid": "100", "name": "Office NAS"}]
         self.items = [
             item("200"),
@@ -118,6 +126,8 @@ class FakeZabbix:
             "hostgroup.get": self.groups,
             "item.get": self.items,
             "trigger.get": self.triggers,
+            "problem.get": self.problems,
+            "event.get": self.events,
         }[call]
         if groups := params.get("groupids"):
             if call == "trigger.get":
@@ -150,6 +160,16 @@ class FakeZabbix:
                 if tag["tag"] in (item_tags := row.get("tags", {}))
                 and (tag["operator"] == 4 or item_tags[tag["tag"]] == tag["value"])
             ]
+        if ids := params.get("eventids"):
+            rows = [row for row in rows if row["eventid"] in ids]
+        if eventid_from := params.get("eventid_from"):
+            rows = [row for row in rows if int(row["eventid"]) >= int(eventid_from)]
+        if params.get("sortfield") == "eventid":
+            rows = sorted(
+                rows,
+                key=lambda row: int(row["eventid"]),
+                reverse=params.get("sortorder") == "DESC",
+            )
         return [
             {key: row[key] for key in params["output"] if key in row}
             | ({"hosts": row["hosts"]} if "selectHosts" in params else {})
@@ -256,7 +276,7 @@ async def test_api_versions(hass: HomeAssistant, zabbix: FakeZabbix, version: st
 
 async def test_permission_error(hass: HomeAssistant, zabbix: FakeZabbix):
     """Tell the user when their Zabbix role blocks a required method."""
-    zabbix.denied_method = "trigger.get"
+    zabbix.denied_method = "item.get"
     result = await configure(hass)
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "insufficient_permissions"}
@@ -422,3 +442,99 @@ async def test_sample_freshness_and_last_connection(
     await entry.runtime_data.async_refresh()
     assert hass.states.get(source).state == STATE_UNAVAILABLE
     assert hass.states.get(last_poll).state == clock.isoformat()
+
+
+def incident(event_id, *, value="1", clock="100", recovery="0", suppressed="0"):
+    """Return the shared Zabbix event and problem fields."""
+    return {
+        "eventid": event_id,
+        "objectid": "300",
+        "name": "Storage down",
+        "clock": clock,
+        "severity": "4",
+        "acknowledged": "0",
+        "suppressed": suppressed,
+        "value": value,
+        "r_eventid": recovery,
+    }
+
+
+async def enable_incidents(hass, entry):
+    """Opt in to incident status and activity through the options UI."""
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], {"next_step_id": "incidents"}
+    )
+    await options.async_configure(result["flow_id"], {"import_incidents": True})
+    await hass.async_block_till_done()
+
+
+async def test_incident_overview_short_outage_and_cursor(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Catch a problem that opened and recovered between polls once."""
+    zabbix.events = [incident("400", suppressed="1")]
+    zabbix.problems = list(zabbix.events)
+    entry = (await configure(hass))["result"]
+    await enable_incidents(hass, entry)
+    overview = entity_id(hass, entry, "sensor", "incidents_open")
+    unacknowledged = entity_id(hass, entry, "sensor", "incidents_unacknowledged")
+    severity = entity_id(hass, entry, "sensor", "incidents_severity")
+    activity = entity_id(hass, entry, "event", "event_incidents")
+    assert hass.states.get(overview).state == "0"
+    assert hass.states.get(activity).state == STATE_UNKNOWN
+
+    seen = []
+
+    @callback
+    def on_state(event):
+        if event.data["entity_id"] == activity and (state := event.data["new_state"]):
+            if state.attributes.get("event_type"):
+                seen.append(state.attributes)
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, on_state)
+    zabbix.events += [
+        incident("401", clock="115", recovery="402"),
+        incident("402", value="0", clock="140"),
+        incident("403", clock="145"),
+    ]
+    zabbix.problems = [zabbix.events[0], zabbix.events[-1]]
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+
+    assert [(event["event_type"], event["problem_id"]) for event in seen] == [
+        ("opened", "401"),
+        ("recovered", "401"),
+        ("opened", "403"),
+    ]
+    assert seen[1]["duration_seconds"] == 25
+    assert hass.states.get(overview).state == "1"
+    assert hass.states.get(unacknowledged).state == "1"
+    assert hass.states.get(severity).state == "4"
+    assert (
+        hass.states.get(overview)
+        .attributes["problems"][0]["zabbix_url"]
+        .endswith("tr_events.php?triggerid=300&eventid=403")
+    )
+
+    seen.clear()
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    seen.clear()
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert not seen
+
+    zabbix.denied_method = "problem.get"
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(overview).state == STATE_UNAVAILABLE
+    assert hass.states.get(entity_id(hass, entry, "sensor", "item_200")).state == "12.5"
+
+
+async def test_metrics_only_role(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Keep current readings working for a token without trigger access."""
+    zabbix.denied_method = "trigger.get"
+    entry = (await configure(hass))["result"]
+    assert entity_id(hass, entry, "binary_sensor", "trigger_300") is None
+    assert hass.states.get(entity_id(hass, entry, "sensor", "item_200")).state == "12.5"

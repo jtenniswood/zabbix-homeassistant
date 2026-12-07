@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import ImportScope, Snapshot, ZabbixAuthError, ZabbixClient, ZabbixError
 from .const import DOMAIN, UPDATE_INTERVAL
+from .incidents import IncidentMonitor
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -53,6 +54,19 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
         self.last_success_at: datetime | None = None
         self.poll_signal = f"{DOMAIN}_poll_{entry.entry_id}"
         self.client = make_client(hass, entry.data)
+        self.events_ready = False
+        self.incidents = (
+            IncidentMonitor(
+                hass,
+                entry.entry_id,
+                entry.data[CONF_URL],
+                self.client,
+                self.scope,
+                entry.options.get("hide_suppressed", True),
+            )
+            if entry.options.get("import_incidents")
+            else None
+        )
 
     async def _async_setup(self) -> None:
         """Prepare the client before the first poll."""
@@ -70,5 +84,7 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
         except ZabbixError as err:
             raise UpdateFailed(str(err)) from err
         self.last_success_at = dt_util.utcnow()
+        if self.incidents is not None:
+            await self.incidents.async_refresh(data, events_ready=self.events_ready)
         async_dispatcher_send(self.hass, self.poll_signal)
         return data

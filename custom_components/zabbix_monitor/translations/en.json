@@ -45,7 +45,7 @@
     },
     "error": {
       "cannot_connect": "Could not read the Zabbix API. Check the URL, network access, and TLS certificate.",
-      "insufficient_permissions": "This token's Zabbix role needs access to host.get, item.get, and trigger.get.",
+      "insufficient_permissions": "This token's Zabbix role needs access to host.get and item.get.",
       "invalid_auth": "Zabbix rejected the API token. Check that it is valid and enabled.",
       "invalid_url": "Enter a valid HTTP or HTTPS Zabbix URL.",
       "unsupported_version": "Zabbix 6.0 or later is required.",
@@ -84,7 +84,8 @@
         "title": "Configure Zabbix Monitor",
         "menu_options": {
           "import_scope": "Change import filters",
-          "freshness": "Set a reading age limit"
+          "freshness": "Set a reading age limit",
+          "incidents": "Configure Zabbix incidents"
         }
       },
       "freshness": {
@@ -99,6 +100,17 @@
         "description": "The stale reading sensor reports a problem when the latest sample exceeds this age. Enter zero to remove the alert.",
         "data": {
           "hours": "Maximum age in hours"
+        }
+      },
+      "incidents": {
+        "title": "Configure Zabbix incidents",
+        "description": "Add an overview of current problems and enable home automations for new and recovered problems. Your Zabbix role needs permission to read problems and events.",
+        "data": {
+          "import_incidents": "Import Zabbix incidents",
+          "hide_suppressed": "Exclude suppressed problems"
+        },
+        "data_description": {
+          "hide_suppressed": "Hide problems Zabbix marks as suppressed, including those covered by maintenance."
         }
       }
     },

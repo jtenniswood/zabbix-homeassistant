@@ -199,15 +199,14 @@ class ZabbixClient:
         """Check the token and all required API permissions with small requests."""
         await self.async_connect()
         await asyncio.gather(
-            self._async_rows("host.get", {"output": ["hostid"], "limit": 1}),
-            self._async_rows("item.get", {"output": ["itemid"], "limit": 1}),
-            self._async_rows("trigger.get", {"output": ["triggerid"], "limit": 1}),
+            self.async_rows("host.get", {"output": ["hostid"], "limit": 1}),
+            self.async_rows("item.get", {"output": ["itemid"], "limit": 1}),
         )
 
     async def async_host_groups(self) -> dict[str, str] | None:
         """List available groups, or return None if the role hides this method."""
         try:
-            rows = await self._async_rows(
+            rows = await self.async_rows(
                 "hostgroup.get", {"output": ["groupid", "name"], "sortfield": "name"}
             )
         except ZabbixPermissionError:
@@ -243,11 +242,11 @@ class ZabbixClient:
     ) -> tuple[dict[str, Host], dict[str, Item]]:
         """Fetch filtered hosts and item definitions for discovery."""
         host_rows, item_rows = await asyncio.gather(
-            self._async_rows(
+            self.async_rows(
                 "host.get",
                 {"output": ["hostid", "name"], "monitored_hosts": True, **scope.groups},
             ),
-            self._async_rows(
+            self.async_rows(
                 "item.get",
                 {
                     "output": [
@@ -298,7 +297,7 @@ class ZabbixClient:
         ids = list(inventory)
         try:
             for start in range(0, len(ids), READING_BATCH_SIZE):
-                rows = await self._async_rows(
+                rows = await self.async_rows(
                     "item.get",
                     {
                         "output": ["itemid", "state", "lastclock", "lastvalue"],
@@ -345,7 +344,10 @@ class ZabbixClient:
         }
         if scope.tag_name:
             params["itemids"] = list(items)
-        rows = await self._async_rows("trigger.get", params)
+        try:
+            rows = await self.async_rows("trigger.get", params)
+        except ZabbixPermissionError:
+            return {}
         triggers = {}
         try:
             for row in rows:
@@ -374,9 +376,10 @@ class ZabbixClient:
             raise ZabbixError("Unexpected triggers in the Zabbix API response") from err
         return triggers
 
-    async def _async_rows(
+    async def async_rows(
         self, method: str, params: dict[str, Any]
     ) -> list[dict[str, Any]]:
+        """Request a list of Zabbix records."""
         result = await self._async_call(method, params)
         if not isinstance(result, list) or any(
             not isinstance(row, dict) for row in result

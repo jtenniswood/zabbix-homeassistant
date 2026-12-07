@@ -5,7 +5,7 @@ from homeassistant.core import HomeAssistant
 
 from .coordinator import ZabbixConfigEntry, ZabbixCoordinator
 
-PLATFORMS = (Platform.SENSOR, Platform.BINARY_SENSOR)
+PLATFORMS = (Platform.SENSOR, Platform.BINARY_SENSOR, Platform.EVENT)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> bool:
@@ -14,6 +14,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> bo
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    coordinator.events_ready = True
     return True
 
 
