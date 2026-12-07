@@ -30,6 +30,7 @@ jobs:
     name: Home Assistant ${{ matrix.home-assistant }}
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include:
           - home-assistant: "2025.12"

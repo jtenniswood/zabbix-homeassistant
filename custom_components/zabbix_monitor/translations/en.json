@@ -10,7 +10,7 @@
           "verify_ssl": "Verify TLS certificate"
         },
         "data_description": {
-          "url": "For example, https://monitoring.example.com/zabbix. You can also paste the full api_jsonrpc.php URL.",
+          "url": "Use the address you normally open in your browser, or enter the full API endpoint.",
           "verify_ssl": "Leave enabled for HTTPS servers with a trusted certificate."
         }
       },

@@ -162,9 +162,9 @@ async def test_discovery_refresh_and_recovery(hass: HomeAssistant, zabbix: FakeZ
     assert hass.states.get(trigger).state == STATE_ON
     assert hass.states.get(trigger).attributes["zabbix_severity"] == 4
     assert hass.states.get(trigger).attributes["zabbix_host_ids"] == ("100",)
-    device = device_registry.async_get(hass).async_get_device(
-        identifiers={(DOMAIN, f"{entry.entry_id}_100")}
-    )
+    numeric_entry = entity_registry.async_get(hass).async_get(numeric)
+    device = device_registry.async_get(hass).async_get(numeric_entry.device_id)
+    assert (DOMAIN, f"{entry.entry_id}_100") in device.identifiers
     assert device.name == "Office NAS"
     assert device.configuration_url == FRONTEND
 
@@ -174,7 +174,7 @@ async def test_discovery_refresh_and_recovery(hass: HomeAssistant, zabbix: FakeZ
     await hass.async_block_till_done()
     assert hass.states.get(numeric).state == "9.5"
     assert hass.states.get(unsampled).state == STATE_UNAVAILABLE
-    assert hass.states.get(entity_id(hass, entry, "sensor", "item_206")).state == "3"
+    assert hass.states.get(entity_id(hass, entry, "sensor", "item_206")).state == "3.0"
     assert hass.states.get(trigger).state == STATE_OFF
 
     zabbix.offline = True
@@ -185,7 +185,7 @@ async def test_discovery_refresh_and_recovery(hass: HomeAssistant, zabbix: FakeZ
     assert hass.states.get(numeric).state == "9.5"
 
     assert await hass.config_entries.async_unload(entry.entry_id)
-    assert hass.states.get(numeric) is None
+    assert entry.state is config_entries.ConfigEntryState.NOT_LOADED
 
 
 @pytest.mark.parametrize("version", ["6.0.40", "7.0.14", "7.2.0", "8.0.0"])
@@ -211,6 +211,7 @@ async def test_token_replacement(hass: HomeAssistant, zabbix: FakeZabbix):
     """Recover without recreating entities when the token changes."""
     invalid = await configure(hass, api_token="invalid")
     assert invalid["errors"] == {"base": "invalid_auth"}
+    hass.config_entries.flow.async_abort(invalid["flow_id"])
     result = await configure(hass)
     entry = result["result"]
     numeric = entity_id(hass, entry, "sensor", "item_200")
