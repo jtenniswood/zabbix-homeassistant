@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from math import isfinite
 from time import monotonic
 from typing import Any
@@ -126,6 +127,7 @@ class Item:
     value_type: str
     supported: bool = True
     value: float | int | str | None = None
+    last_measured: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -179,6 +181,7 @@ class ZabbixClient:
         self._inventory: tuple[dict[str, Host], dict[str, Item]] | None = None
         self._inventory_at = 0.0
         self._inventory_scope = ImportScope()
+        self._last_samples: dict[str, datetime] = {}
 
     async def async_connect(self) -> None:
         """Detect the authentication format used by the server."""
@@ -230,7 +233,7 @@ class ZabbixClient:
             self._inventory_scope = scope
         hosts, inventory = self._inventory
         items, triggers = await asyncio.gather(
-            self._async_readings(inventory),
+            self._async_readings(scope, inventory),
             self._async_triggers(scope, hosts, inventory),
         )
         return Snapshot(hosts, items, triggers)
@@ -287,7 +290,9 @@ class ZabbixClient:
             ) from err
         return hosts, items
 
-    async def _async_readings(self, inventory: dict[str, Item]) -> dict[str, Item]:
+    async def _async_readings(
+        self, scope: ImportScope, inventory: dict[str, Item]
+    ) -> dict[str, Item]:
         """Request only current reading fields in bounded batches."""
         items = {}
         ids = list(inventory)
@@ -298,21 +303,32 @@ class ZabbixClient:
                     {
                         "output": ["itemid", "state", "lastclock", "lastvalue"],
                         "itemids": ids[start : start + READING_BATCH_SIZE],
+                        **scope.item_filters,
                         "monitored": True,
                         "webitems": True,
                     },
                 )
                 for row in rows:
                     if (item := inventory.get(row["itemid"])) is not None:
+                        if (timestamp := int(row["lastclock"])) > 0:
+                            self._last_samples[item.id] = datetime.fromtimestamp(
+                                timestamp, UTC
+                            )
                         items[item.id] = replace(
                             item,
                             supported=str(row["state"]) == "0",
                             value=item_value(row, item.value_type),
+                            last_measured=self._last_samples.get(item.id),
                         )
-        except (KeyError, TypeError, ValueError) as err:
+        except (KeyError, OverflowError, TypeError, ValueError) as err:
             raise ZabbixError(
                 "Unexpected item readings in the Zabbix API response"
             ) from err
+        self._last_samples = {
+            item_id: sample
+            for item_id, sample in self._last_samples.items()
+            if item_id in inventory
+        }
         return items
 
     async def _async_triggers(

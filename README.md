@@ -28,6 +28,12 @@ New items and triggers appear automatically. Home Assistant marks unsupported it
 
 To change the import later, choose **Configure** on the integration. Host groups select both items and triggers. An item tag also limits triggers to ones that use at least one matching item. The group picker requires `hostgroup.get`. When access to it is unavailable, you can still import all visible hosts or filter by item tag. Home Assistant checks for new hosts and items every five minutes and updates existing readings every minute. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
 
+## Check reading freshness
+
+Open a sensor's attributes to see `zabbix_last_measured`, the timestamp Zabbix attached to the reading. The Zabbix instance device has a **Last successful connection** sensor, which keeps its last value during an outage.
+
+To alert on an aging reading, choose **Configure → Set a reading age limit** and select the item. For example, give a weekly backup eight days by setting a limit of 192 hours. Use the resulting stale reading sensor in an automation. Enter zero to remove the alert. If Zabbix has never supplied a sample timestamp, the stale sensor shows unknown. Zabbix's **Max history display period** setting determines how far back its latest-value API can see.
+
 ## Test an open pull request
 
 On a test Home Assistant instance, copy the entire `custom_components/zabbix_monitor` folder from the feature branch into the Home Assistant configuration directory under `custom_components/`. Restart Home Assistant and follow steps 2–5 above. Check one known numeric item and trigger against Zabbix and allow a minute for a change to appear. To remove the test build, delete the integration from **Devices & services**, remove its folder, and restart Home Assistant.

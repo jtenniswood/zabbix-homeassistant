@@ -353,6 +353,10 @@ async def test_filter_preview_and_options_keep_existing_ids(
 
     options = hass.config_entries.options
     result = await options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    result = await options.async_configure(
+        result["flow_id"], {"next_step_id": "import_scope"}
+    )
     assert result["step_id"] == "scope"
     result = await options.async_configure(
         result["flow_id"], {"host_groups": [], "tag_name": "", "tag_value": ""}
@@ -368,3 +372,53 @@ async def test_host_group_listing_is_optional(hass: HomeAssistant, zabbix: FakeZ
     """Allow read-only roles without hostgroup.get to import their visible items."""
     zabbix.denied_method = "hostgroup.get"
     assert (await configure(hass))["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_sample_freshness_and_last_connection(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Keep server connection and measurement time separate, including during outages."""
+    from datetime import UTC, datetime, timedelta
+
+    old_sample = datetime(2025, 6, 15, tzinfo=UTC)
+    clock = old_sample + timedelta(hours=1)
+    zabbix.items[0]["lastclock"] = str(int(old_sample.timestamp()))
+    with patch(
+        "custom_components.zabbix_monitor.coordinator.dt_util.utcnow",
+        return_value=clock,
+    ):
+        entry = (await configure(hass))["result"]
+        source = entity_id(hass, entry, "sensor", "item_200")
+        last_poll = entity_id(hass, entry, "sensor", "diagnostic_last_poll")
+        assert (
+            hass.states.get(source).attributes["zabbix_last_measured"]
+            == old_sample.isoformat()
+        )
+        assert hass.states.get(last_poll).state == clock.isoformat()
+
+        options = hass.config_entries.options
+        result = await options.async_init(entry.entry_id)
+        result = await options.async_configure(
+            result["flow_id"], {"next_step_id": "freshness"}
+        )
+        result = await options.async_configure(result["flow_id"], {"item": "200"})
+        assert result["step_id"] == "age_limit"
+        await options.async_configure(result["flow_id"], {"hours": 2})
+        await hass.async_block_till_done()
+        stale = entity_id(hass, entry, "binary_sensor", "stale_200")
+        assert hass.states.get(stale).state == STATE_OFF
+
+    clock += timedelta(hours=2)
+    with patch(
+        "custom_components.zabbix_monitor.coordinator.dt_util.utcnow",
+        return_value=clock,
+    ):
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(stale).state == STATE_ON
+        assert hass.states.get(last_poll).state == clock.isoformat()
+
+    zabbix.offline = True
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(source).state == STATE_UNAVAILABLE
+    assert hass.states.get(last_poll).state == clock.isoformat()

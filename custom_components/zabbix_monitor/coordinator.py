@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -11,7 +12,9 @@ from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import ImportScope, Snapshot, ZabbixAuthError, ZabbixClient, ZabbixError
 from .const import DOMAIN, UPDATE_INTERVAL
@@ -46,6 +49,9 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
             always_update=False,
         )
         self.scope = ImportScope.from_options(entry.options)
+        self.age_limits: dict[str, float] = entry.options.get("age_limits", {})
+        self.last_success_at: datetime | None = None
+        self.poll_signal = f"{DOMAIN}_poll_{entry.entry_id}"
         self.client = make_client(hass, entry.data)
 
     async def _async_setup(self) -> None:
@@ -58,8 +64,11 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
     async def _async_update_data(self) -> Snapshot:
         """Refresh all monitoring data in a single coordinator update."""
         try:
-            return await self.client.async_snapshot(self.scope)
+            data = await self.client.async_snapshot(self.scope)
         except ZabbixAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except ZabbixError as err:
             raise UpdateFailed(str(err)) from err
+        self.last_success_at = dt_util.utcnow()
+        async_dispatcher_send(self.hass, self.poll_signal)
+        return data

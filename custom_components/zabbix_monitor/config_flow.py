@@ -14,6 +14,9 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -235,6 +238,14 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        """Choose what to configure."""
+        return self.async_show_menu(
+            step_id="init", menu_options=["import_scope", "freshness"]
+        )
+
+    async def async_step_import_scope(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         """Load the latest group names before displaying the filter form."""
         self._scope = ImportScope.from_options(self.config_entry.options)
         self._client = make_client(self.hass, self.config_entry.data)
@@ -249,4 +260,68 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
     def _finish_import(self) -> ConfigFlowResult:
         return self.async_create_entry(
             data={**self.config_entry.options, **self._scope.as_options()}
+        )
+
+    async def async_step_freshness(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose one item whose freshness rule to edit."""
+        if user_input is not None:
+            self._age_item = user_input["item"]
+            return await self.async_step_age_limit()
+        coordinator = self.config_entry.runtime_data
+        snapshot = coordinator.data
+        items = {
+            item.id: f"{snapshot.hosts[item.host_id].name}: {item.name} ({item.key})"
+            for item in snapshot.items.values()
+        }
+        for item_id in self.config_entry.options.get("age_limits", {}):
+            items.setdefault(item_id, item_id)
+        if not items:
+            return self.async_abort(reason="no_items")
+        return self.async_show_form(
+            step_id="freshness",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("item"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=item_id, label=label)
+                                for item_id, label in sorted(
+                                    items.items(), key=lambda row: row[1].casefold()
+                                )
+                            ],
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_age_limit(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Set a positive age limit or remove an existing rule."""
+        limits = dict(self.config_entry.options.get("age_limits", {}))
+        if user_input is not None:
+            if age := user_input["hours"]:
+                limits[self._age_item] = age
+            else:
+                limits.pop(self._age_item, None)
+            return self.async_create_entry(
+                data={**self.config_entry.options, "age_limits": limits}
+            )
+        return self.async_show_form(
+            step_id="age_limit",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        "hours", default=limits.get(self._age_item, 0)
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0, max=8760, step=0.25, mode=NumberSelectorMode.BOX
+                        )
+                    ),
+                }
+            ),
         )
