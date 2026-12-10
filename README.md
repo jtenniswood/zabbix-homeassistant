@@ -44,11 +44,17 @@ In **Settings → Devices & services → Zabbix Monitor → Configure**, choose 
 
 ## Use a smaller device summary
 
-In **Summary** mode, each monitored host gets up to four recognized readings. For hosts with resource metrics, Summary prioritizes host status or reachability, overall CPU utilization, memory, and free storage ahead of ping latency and packet loss. It prefers available memory and free disk space when Zabbix supplies them. When a template such as macOS reports available and total memory in bytes, Summary uses those values to show the available memory percentage. For VMware hypervisors, it can use the host's overall status, CPU percentage, used memory, and free space on a datastore. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
+In **Summary** mode, most monitored hosts gets up to four recognized readings. For hosts with resource metrics, Summary prioritizes host status or reachability, overall CPU utilization, memory, and free storage ahead of ping latency and packet loss. It prefers available memory and free disk space when Zabbix supplies them. When a template such as macOS reports available and total memory in bytes, Summary uses those values to show the available memory percentage. For VMware hypervisors, it can use the host's overall status, CPU percentage, used memory, and free space on a datastore. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
 
 **Health** shows **Unhealthy** when a High or Disaster trigger is active in the configured import scope and **Healthy** when all such triggers are clear. The sensor shows **Unknown** if the token cannot read triggers, or if a serious trigger's state is unknown and no serious problem is currently known.
 
 For an existing installation, go to **Configure** and select **Summary**. Before you apply the change, add any entities your dashboards or automations depend on as extras. You can import a removed entity again by adding it as an extra or switching to **Full import**.
+
+### Proxmox clusters
+
+Select the host that runs Zabbix's [Proxmox VE by HTTP template](https://www.zabbix.com/integrations/proxmox) and choose **Summary**. The Proxmox device shows CPU, RAM, root filesystem, and storage pool readings for each discovered node, along with uptime and node status. Network receive and transmit rates, swap, and physical disk SMART status appear when the template provides them.
+
+**Summary** and **Full import** both show available cluster utilization sensors. With the older template, Home Assistant calculates cluster CPU as the average of the reported node percentages and RAM utilization as total used RAM divided by total capacity. Cluster network rates add the reported node rates, including traffic between nodes. Derived values require readings from all visible nodes and are unavailable when required readings are missing or a visible node reports offline. Home Assistant derives storage utilization per pool for the older template because the same shared pool can appear on more than one node. Cluster storage totals appear when Zabbix supplies them.
 
 ## Charts, counters, and value maps
 

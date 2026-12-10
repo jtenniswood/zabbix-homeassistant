@@ -6,6 +6,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
 from .coordinator import ZabbixConfigEntry
+from .proxmox import DERIVED_PREFIX
 
 
 async def async_get_config_entry_diagnostics(
@@ -17,6 +18,15 @@ async def async_get_config_entry_diagnostics(
 
     coordinator = entry.runtime_data
     data = coordinator.data
+    source_items = (
+        [
+            item
+            for item in data.items.values()
+            if not item.key.startswith(DERIVED_PREFIX)
+        ]
+        if data
+        else []
+    )
     return {
         "entry_state": entry.state.value,
         "server_version": coordinator.client.api_version,
@@ -45,15 +55,11 @@ async def async_get_config_entry_diagnostics(
         },
         "counts": {
             "hosts": len(data.hosts) if data else 0,
-            "items": len(data.items) if data else 0,
+            "items": len(source_items),
             "items_without_samples": sum(
-                item.last_measured is None for item in data.items.values()
-            )
-            if data
-            else 0,
-            "unsupported_items": sum(not item.supported for item in data.items.values())
-            if data
-            else 0,
+                item.last_measured is None for item in source_items
+            ),
+            "unsupported_items": sum(not item.supported for item in source_items),
             "triggers": len(data.triggers) if data else 0,
             "open_problems": len(coordinator.incidents.data)
             if coordinator.incidents is not None

@@ -1288,6 +1288,124 @@ async def test_summary_prioritizes_hypervisor_health_and_resources(
     assert hass.states.get(health_id).state == STATE_ON
 
 
+@pytest.mark.parametrize("mode", ["summary", "full"])
+async def test_legacy_proxmox_node_and_cluster_utilization(
+    hass: HomeAssistant, zabbix: FakeZabbix, mode: str
+):
+    """Import every node and pool and use capacity-weighted cluster memory."""
+    zabbix.hosts[0]["name"] = "Proxmox"
+    data = [
+        ("cpu[pve-a]", "%", 0),
+        ("cpu[pve-b]", "%", 60),
+        ("memused[pve-a]", "B", 800),
+        ("memtotal[pve-a]", "B", 1000),
+        ("memused[pve-b]", "B", 900),
+        ("memtotal[pve-b]", "B", 3000),
+        ("netin[pve-a]", "bps", 400),
+        ("netin[pve-b]", "bps", 600),
+        ("online[pve-a]", "", 1),
+        ("online[pve-b]", "", 1),
+        ("rootused[pve-a]", "B", 20),
+        ("roottotal[pve-a]", "B", 50),
+        ("disk[pve-a,local]", "B", 20),
+        ("maxdisk[pve-a,local]", "B", 50),
+        ('disk["pve-b","local"]', "B", 30),
+        ('maxdisk["pve-b","local"]', "B", 100),
+    ]
+    zabbix.items = [
+        item(str(item_id), key_=f"proxmox.node.{key}", units=unit, lastvalue=str(value))
+        for item_id, (key, unit, value) in enumerate(data, 200)
+    ]
+    zabbix.items.append(item("990", key_="proxmox.qemu.cpu[100]"))
+
+    entry = (await configure(hass, mode=mode))["result"]
+    readings = {row.key: row for row in entry.runtime_data.data.items.values()}
+    assert {f"proxmox.node.{key}" for key, _, _ in data} <= readings.keys()
+    assert ("proxmox.qemu.cpu[100]" in readings) == (mode == "full")
+
+    aggregate_ids = {}
+    expected = {
+        "cluster.cpu": 30,
+        "cluster.memory": 42.5,
+        "cluster.netin": 1000,
+        "memory[pve-a]": 80,
+        "memory[pve-b]": 30,
+        "root[pve-a]": 40,
+        "storage[pve-a,local]": 40,
+        "storage[pve-b,local]": 30,
+    }
+    for key, value in expected.items():
+        reading = readings[f"zabbix_monitor.proxmox.{key}"]
+        assert reading.value == value
+        sensor_id = entity_id(hass, entry, "sensor", f"item_{reading.id}")
+        assert float(hass.states.get(sensor_id).state) == value
+        aggregate_ids[key] = sensor_id
+    assert (
+        hass.states.get(aggregate_ids["cluster.netin"]).attributes[
+            "unit_of_measurement"
+        ]
+        == "bit/s"
+    )
+
+    # An omitted reading and then an offline node must not silently shrink the cluster.
+    cpu_b = zabbix.items.pop(1)
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(aggregate_ids["cluster.cpu"]).state == STATE_UNAVAILABLE
+    assert float(hass.states.get(aggregate_ids["cluster.memory"]).state) == 42.5
+
+    zabbix.items.append(cpu_b)
+    online_b = next(
+        row for row in zabbix.items if row["key_"] == "proxmox.node.online[pve-b]"
+    )
+    online_b["lastvalue"] = "0"
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(aggregate_ids["cluster.memory"]).state == STATE_UNAVAILABLE
+    assert (
+        hass.states.get(aggregate_ids["storage[pve-b,local]"]).state
+        == STATE_UNAVAILABLE
+    )
+    assert float(hass.states.get(aggregate_ids["storage[pve-a,local]"]).state) == 40
+
+    online_b["lastvalue"] = "1"
+    await entry.runtime_data.async_refresh()
+    assert float(hass.states.get(aggregate_ids["cluster.cpu"]).state) == 30
+
+
+async def test_proxmox_summary_previews_native_cluster_and_node_readings(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Preview native totals and storage readings without importing guests."""
+    keys = (
+        "cluster.cpu.utilization",
+        "cluster.memory.utilization",
+        "cluster.storage.utilization",
+        "node.cpu[node/pve-a]",
+        "node.cpu[node/pve-b]",
+        "node.mem.utilization[node/pve-a]",
+        "node.storage.utilization[node/pve-a,local]",
+        "node.disk.smart[node/pve-a,/dev/sda]",
+        "storage.utilization[shared]",
+    )
+    zabbix.items = [
+        item(str(item_id), key_=f"proxmox_ve.{key}", name=key)
+        for item_id, key in enumerate(keys, 200)
+    ]
+    zabbix.items.append(item("990", key_="proxmox_ve.node.qemu.cpu[node/pve-a,100]"))
+
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    result = await flow.async_configure(result["flow_id"], SETTINGS)
+    result = await flow.async_configure(result["flow_id"], {})
+    result = await flow.async_configure(result["flow_id"], {"import_mode": "summary"})
+    assert result["description_placeholders"]["numeric"] == str(len(keys))
+    assert "qemu" not in result["description_placeholders"]["devices"]
+    result = await flow.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    assert {row.key for row in result["result"].runtime_data.data.items.values()} == {
+        f"proxmox_ve.{key}" for key in keys
+    }
+
+
 async def test_summary_derives_mac_memory_percentage(
     hass: HomeAssistant, zabbix: FakeZabbix
 ):
