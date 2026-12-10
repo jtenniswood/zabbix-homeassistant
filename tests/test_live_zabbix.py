@@ -336,11 +336,11 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     )
 
     options = hass.config_entries.options
-    result = await options.async_init(entry.entry_id)
-    result = await options.async_configure(
-        result["flow_id"], {"next_step_id": "incidents"}
+    # Model an installation with incident monitoring already enabled.
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "import_incidents": True}
     )
-    await options.async_configure(result["flow_id"], {"import_incidents": True})
+    await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
 
     assert await send_readings(45)
@@ -357,9 +357,6 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
 
     # Reconfigure the full import without losing the entities chosen as extras.
     result = await options.async_init(entry.entry_id)
-    result = await options.async_configure(
-        result["flow_id"], {"next_step_id": "import_scope"}
-    )
     result = await options.async_configure(
         result["flow_id"], {"import_mode": "summary"}
     )
@@ -392,9 +389,6 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
 
     # Keep a single real trigger while dropping all per-host readings.
     result = await options.async_init(entry.entry_id)
-    result = await options.async_configure(
-        result["flow_id"], {"next_step_id": "import_scope"}
-    )
     result = await options.async_configure(result["flow_id"], {"import_mode": "manual"})
     result = await options.async_configure(
         result["flow_id"], {"preview_action": "choose_entities"}

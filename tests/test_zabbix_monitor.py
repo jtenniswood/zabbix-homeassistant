@@ -424,10 +424,7 @@ async def test_filter_preview_and_options_keep_existing_ids(
 
     options = hass.config_entries.options
     result = await options.async_init(entry.entry_id)
-    assert result["type"] is FlowResultType.MENU
-    result = await options.async_configure(
-        result["flow_id"], {"next_step_id": "import_scope"}
-    )
+    assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "scope"
     result = await options.async_configure(
         result["flow_id"], {"host_groups": [], "tag_name": "", "tag_value": ""}
@@ -467,15 +464,7 @@ async def test_sample_freshness_and_last_connection(
         )
         assert hass.states.get(last_poll).state == clock.isoformat()
 
-        options = hass.config_entries.options
-        result = await options.async_init(entry.entry_id)
-        result = await options.async_configure(
-            result["flow_id"], {"next_step_id": "freshness"}
-        )
-        result = await options.async_configure(result["flow_id"], {"item": "200"})
-        assert result["step_id"] == "age_limit"
-        await options.async_configure(result["flow_id"], {"hours": 2})
-        await hass.async_block_till_done()
+        await load_saved_options(hass, entry, age_limits={"200": 2})
         stale = entity_id(hass, entry, "binary_sensor", "stale_200")
         assert hass.states.get(stale).state == STATE_OFF
 
@@ -510,14 +499,10 @@ def incident(event_id, *, value="1", clock="100", recovery="0", suppressed="0"):
     }
 
 
-async def enable_incidents(hass, entry):
-    """Opt in to incident status and activity through the options UI."""
-    options = hass.config_entries.options
-    result = await options.async_init(entry.entry_id)
-    result = await options.async_configure(
-        result["flow_id"], {"next_step_id": "incidents"}
-    )
-    await options.async_configure(result["flow_id"], {"import_incidents": True})
+async def load_saved_options(hass, entry, **options):
+    """Reload an entry with settings saved by an earlier integration version."""
+    hass.config_entries.async_update_entry(entry, options={**entry.options, **options})
+    await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
 
 
@@ -528,7 +513,7 @@ async def test_incident_overview_short_outage_and_cursor(
     zabbix.events = [incident("400", suppressed="1")]
     zabbix.problems = list(zabbix.events)
     entry = (await configure(hass))["result"]
-    await enable_incidents(hass, entry)
+    await load_saved_options(hass, entry, import_incidents=True)
     overview = entity_id(hass, entry, "sensor", "incidents_open")
     unacknowledged = entity_id(hass, entry, "sensor", "incidents_unacknowledged")
     severity = entity_id(hass, entry, "sensor", "incidents_severity")
@@ -701,15 +686,16 @@ async def test_service_availability_current_period_and_budget(
 ):
     """Use the service order Zabbix returns and preserve a negative error budget."""
     entry = (await configure(hass))["result"]
-    options = hass.config_entries.options
-    result = await options.async_init(entry.entry_id)
-    result = await options.async_configure(
-        result["flow_id"], {"next_step_id": "service_levels"}
+    await load_saved_options(
+        hass,
+        entry,
+        service_levels={
+            "50": {
+                "name": "Monthly reliability",
+                "services": {"91": "Internet", "92": "Backup"},
+            }
+        },
     )
-    result = await options.async_configure(result["flow_id"], {"sla": "50"})
-    assert result["description_placeholders"]["name"] == "Monthly reliability"
-    await options.async_configure(result["flow_id"], {"services": ["91", "92"]})
-    await hass.async_block_till_done()
     assert any(
         method == "sla.getsli"
         and params == {"slaid": "50", "serviceids": ["91", "92"], "periods": 1}
@@ -750,14 +736,7 @@ async def test_fresh_reading_does_not_emit_transient_stale_alert(
         return_value=initial_poll,
     ):
         entry = (await configure(hass))["result"]
-        options = hass.config_entries.options
-        result = await options.async_init(entry.entry_id)
-        result = await options.async_configure(
-            result["flow_id"], {"next_step_id": "freshness"}
-        )
-        result = await options.async_configure(result["flow_id"], {"item": "200"})
-        await options.async_configure(result["flow_id"], {"hours": 2})
-        await hass.async_block_till_done()
+        await load_saved_options(hass, entry, age_limits={"200": 2})
 
     stale_id = entity_id(hass, entry, "binary_sensor", "stale_200")
     assert hass.states.get(stale_id).state == STATE_OFF
@@ -885,9 +864,6 @@ async def test_summary_previews_removals_and_keeps_per_device_extras(
     options = hass.config_entries.options
     result = await options.async_init(entry.entry_id)
     result = await options.async_configure(
-        result["flow_id"], {"next_step_id": "import_scope"}
-    )
-    result = await options.async_configure(
         result["flow_id"], {"import_mode": "summary"}
     )
     preview = result["description_placeholders"]
@@ -939,9 +915,6 @@ async def test_summary_previews_removals_and_keeps_per_device_extras(
     assert hass.states.get(removed).state == STATE_UNAVAILABLE
 
     result = await options.async_init(entry.entry_id)
-    result = await options.async_configure(
-        result["flow_id"], {"next_step_id": "import_scope"}
-    )
     result = await options.async_configure(result["flow_id"], {"import_mode": "full"})
     assert result["description_placeholders"]["removed_count"] == "2"
     await options.async_configure(result["flow_id"], {})
@@ -983,7 +956,7 @@ async def test_tagged_incidents_require_trigger_visibility(
     zabbix.items[0]["tags"] = {"room": "office"}
     entry = (await configure(hass, scope={"tag_name": "room"}))["result"]
     zabbix.problems = [incident("400")]
-    await enable_incidents(hass, entry)
+    await load_saved_options(hass, entry, import_incidents=True)
     overview = entity_id(hass, entry, "sensor", "incidents_open")
     reading = entity_id(hass, entry, "sensor", "item_200")
     assert hass.states.get(overview).state == "1"
@@ -1016,35 +989,28 @@ async def test_diagnostics_during_setup_retry(hass: HomeAssistant, zabbix: FakeZ
     assert data["entry_state"] == "setup_retry"
 
 
-@pytest.mark.parametrize("saved", [False, True])
-async def test_freshness_settings_during_setup_retry(
-    hass: HomeAssistant, zabbix: FakeZabbix, saved: bool
+async def test_configure_preserves_saved_settings(
+    hass: HomeAssistant, zabbix: FakeZabbix
 ):
-    """Allow a saved age limit to be cleared while Zabbix is offline."""
+    """Editing the entity selection preserves settings saved by earlier versions."""
     entry = (await configure(hass))["result"]
-    if saved:
-        hass.config_entries.async_update_entry(
-            entry, options={**entry.options, "age_limits": {"200": 2}}
-        )
-    zabbix.offline = True
-    await hass.config_entries.async_reload(entry.entry_id)
-    assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
-
+    saved = {
+        "age_limits": {"200": 2},
+        "import_incidents": True,
+        "hide_suppressed": False,
+        "service_levels": {
+            "50": {"name": "Monthly reliability", "services": {"91": "Internet"}}
+        },
+    }
+    await load_saved_options(hass, entry, **saved)
     options = hass.config_entries.options
     result = await options.async_init(entry.entry_id)
-    result = await options.async_configure(
-        result["flow_id"], {"next_step_id": "freshness"}
-    )
-    if not saved:
-        assert result["type"] is FlowResultType.ABORT
-        assert result["reason"] == "cannot_load_items"
-        return
-
-    assert result["step_id"] == "freshness"
-    result = await options.async_configure(result["flow_id"], {"item": "200"})
-    await options.async_configure(result["flow_id"], {"hours": 0})
+    assert result["step_id"] == "scope"
+    result = await options.async_configure(result["flow_id"], {"import_mode": "manual"})
+    await options.async_configure(result["flow_id"], {"preview_action": "apply"})
     await hass.async_block_till_done()
-    assert entry.options["age_limits"] == {}
+    assert entry.options["import_mode"] == "manual"
+    assert {key: entry.options[key] for key in saved} == saved
 
 
 async def test_manual_import_setup_and_management(
@@ -1109,9 +1075,6 @@ async def test_manual_import_setup_and_management(
 
     async def manage(mode):
         result = await options.async_init(entry.entry_id)
-        result = await options.async_configure(
-            result["flow_id"], {"next_step_id": "import_scope"}
-        )
         return await options.async_configure(result["flow_id"], {"import_mode": mode})
 
     result = await manage("manual")
