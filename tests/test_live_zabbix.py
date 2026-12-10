@@ -370,7 +370,8 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     await hass.async_block_till_done()
     assert set(entry.runtime_data.data.items) == {item_ids[0], item_ids[NUMERIC_ITEMS]}
     assert hass.states.get(log).attributes["zabbix_full_value"].startswith("sample 20")
-    assert hass.states.get(problem).state == "unavailable"
+    assert hass.states.get(problem) is None
+    assert entity("binary_sensor", f"trigger_{trigger}") is None
     needs_attention = entity("binary_sensor", f"attention_{host}")
     assert hass.states.get(needs_attention).state == "off"
     assert await send_readings(45)
@@ -392,6 +393,8 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     await hass.async_block_till_done()
     assert not entry.runtime_data.data.items
     assert not entry.runtime_data.data.attention
+    assert entity("binary_sensor", f"trigger_{trigger}") == problem
     assert hass.states.get(problem).state == "on"
-    assert hass.states.get(log).state == "unavailable"
+    assert hass.states.get(log) is None
+    assert entity("sensor", f"item_{item_ids[NUMERIC_ITEMS]}") is None
     assert hass.states.get(overview).state == "1"
