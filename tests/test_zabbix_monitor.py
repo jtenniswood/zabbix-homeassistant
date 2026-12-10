@@ -19,6 +19,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry, entity_registry
 
 from custom_components.zabbix_monitor.const import DOMAIN
+from custom_components.zabbix_monitor.metadata import SensorMetadata
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -802,6 +803,51 @@ async def test_resource_icons(hass: HomeAssistant, zabbix: FakeZabbix):
     registry.async_update_entity(trigger_ids[0], icon="mdi:star")
     await hass.async_block_till_done()
     assert hass.states.get(trigger_ids[0]).attributes["icon"] == "mdi:star"
+
+
+async def test_uptime_defaults_to_days(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Update existing uptime sensors and let users select another duration unit."""
+    zabbix.items = [
+        item(
+            "200",
+            name="Uptime",
+            key_="system.uptime",
+            units="uptime",
+            lastvalue="911252",
+        ),
+        item("201", key_="system.uptime[sysUpTime.0]", units="s", lastvalue="86400"),
+        item("202", key_="custom.uptime", units="uptime", lastvalue="43200"),
+        item("203", key_="icmppingsec", units="s", lastvalue="0.5"),
+    ]
+    with patch(
+        "custom_components.zabbix_monitor.sensor.sensor_metadata",
+        side_effect=lambda unit, key, tags, numeric: SensorMetadata(unit),
+    ):
+        entry = (await configure(hass))["result"]
+    uptime = entity_id(hass, entry, "sensor", "item_200")
+    assert hass.states.get(uptime).attributes["unit_of_measurement"] == "uptime"
+    assert float(hass.states.get(uptime).state) == 911252
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    for item_id, formatted in (("200", "10.55"), ("201", "1.00"), ("202", "0.50")):
+        sensor_id = entity_id(hass, entry, "sensor", f"item_{item_id}")
+        state = hass.states.get(sensor_id)
+        assert state.attributes["device_class"] == "duration"
+        assert state.attributes["unit_of_measurement"] == "d"
+        assert async_rounded_state(hass, sensor_id, state) == formatted
+    assert entity_id(hass, entry, "sensor", "item_200") == uptime
+    latency = entity_id(hass, entry, "sensor", "item_203")
+    assert hass.states.get(latency).attributes["unit_of_measurement"] == "s"
+
+    entity_registry.async_get(hass).async_update_entity_options(
+        uptime, "sensor", {"unit_of_measurement": "h"}
+    )
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get(uptime)
+    assert state.attributes["unit_of_measurement"] == "h"
+    assert float(state.state) == pytest.approx(911252 / 3600)
 
 
 async def test_percentage_display_precision(hass: HomeAssistant, zabbix: FakeZabbix):

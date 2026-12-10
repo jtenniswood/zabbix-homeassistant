@@ -114,12 +114,16 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
 
     @property
     def suggested_display_precision(self) -> int | None:
-        """Display percentages as whole numbers by default."""
+        """Use whole percentages and two decimal places for uptime."""
+        if self.device_class == SensorDeviceClass.DURATION:
+            return 2
         return 0 if self.native_unit_of_measurement == PERCENTAGE else None
 
     @property
     def suggested_unit_of_measurement(self) -> str | None:
-        """Default byte-based filesystem readings to gigabytes."""
+        """Show uptime in days and byte-based filesystem readings in gigabytes."""
+        if self.device_class == SensorDeviceClass.DURATION:
+            return UnitOfTime.DAYS
         if (
             (item := self._item) is not None
             and item.key.startswith(FILESYSTEM_SIZE_KEYS)
@@ -129,7 +133,7 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         return None
 
     async def async_added_to_hass(self) -> None:
-        """Apply the default unit to previously registered filesystem sensors."""
+        """Apply the suggested unit to previously registered sensors."""
         await super().async_added_to_hass()
         registered = self.registry_entry
         if registered is None or self.suggested_unit_of_measurement is None:

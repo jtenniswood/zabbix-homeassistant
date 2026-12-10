@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 import regex
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.components.sensor.const import DEVICE_CLASS_STATE_CLASSES
-from homeassistant.const import PERCENTAGE
+from homeassistant.const import PERCENTAGE, UnitOfTime
 
 RATE_UNITS = {
     "bps": "bit/s",
@@ -110,8 +110,14 @@ def sensor_metadata(
     if not numeric:
         return SensorMetadata(None)
 
-    unit = RATE_UNITS.get(unit, unit)
-    device_class = DEVICE_CLASSES.get(unit)
+    if unit == "uptime" or (
+        key.partition("[")[0] == "system.uptime" and unit in {None, UnitOfTime.SECONDS}
+    ):
+        unit = UnitOfTime.SECONDS
+        device_class = SensorDeviceClass.DURATION
+    else:
+        unit = RATE_UNITS.get(unit, unit)
+        device_class = DEVICE_CLASSES.get(unit)
     explicit = dict(tags).get(STATE_CLASS_TAG)
     if explicit:
         state_class = next(
