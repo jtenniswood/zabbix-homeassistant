@@ -58,10 +58,10 @@ With the older template, the integration calculates cluster CPU as the average o
 
 ## Monitor CPU usage on macOS
 
-The macOS Zabbix template reports processor load averages. To add overall CPU usage as a percentage, use the [macOS CPU agent configuration](examples/zabbix/macos-cpu.conf) on the Mac. It samples macOS `top` over one second and subtracts the idle percentage from 100. [Zabbix macOS template](https://www.zabbix.com/integrations/macos)
+The macOS Zabbix template reports processor load averages. To add overall CPU usage as a percentage, use the [macOS CPU agent configuration](examples/zabbix/macos-cpu.conf) on the Mac. It samples macOS CPU counters with `iostat` over one second and subtracts the idle percentage from 100. [Zabbix macOS template](https://www.zabbix.com/integrations/macos)
 
 1. Copy `macos-cpu.conf` to the Mac. Add an `Include=/absolute/path/to/macos-cpu.conf` line to the configuration used by the running `zabbix_agentd` service. If that configuration already includes the file through a wildcard, use the existing include. Define `system.cpu.util` once.
-2. Test the key using the path to the agent configuration. Expect a number from 0 to 100, such as `[t|7.72]`. Then restart the Zabbix agent service to load the change.
+2. Test the key using the path to the agent configuration. Expect a number from 0 to 100, such as `[t|8]`. Then restart the Zabbix agent service to load the change.
 
    ```sh
    zabbix_agentd -c /path/to/zabbix_agentd.conf -t system.cpu.util
