@@ -315,6 +315,10 @@ class ZabbixClient:
                     total_id, replace(dependencies[total_id], supported=False)
                 )
                 items[source_id] = used_capacity(source, total)
+        if selection is not None and selection.include_summary:
+            # Keep Summary's capacity pairs stable when a reading is briefly omitted.
+            for item_id in selected.keys() - items.keys():
+                items[item_id] = replace(selected[item_id], supported=False)
         # Keep missing readings in the calculation inventory so totals stay complete.
         if selection is None or selection.include_summary:
             items.update(derived_items(selected | items))

@@ -15,6 +15,21 @@ if TYPE_CHECKING:
 
 LEGACY_NODE = "proxmox.node."
 DERIVED_PREFIX = "zabbix_monitor.proxmox."
+GUEST_PERCENT_PREFIX = f"{DERIVED_PREFIX}guest_percent."
+GUEST_CAPACITY = {
+    "proxmox_ve.node.qemu.": (
+        ("memory.usage", "memory.maxmem", "memory.utilization", "RAM"),
+    ),
+    "proxmox_ve.node.lxc.": (
+        ("memory.usage", "memory.max", "memory.utilization", "RAM"),
+        ("disk.usage", "disk.maxdisk", "disk.utilization", "disk"),
+    ),
+    "proxmox.qemu.": (("mem", "maxmem", None, "RAM"),),
+    "proxmox.lxc.": (
+        ("mem", "maxmem", None, "RAM"),
+        ("disk", "maxdisk", None, "disk"),
+    ),
+}
 LEGACY_NODE_METRICS = frozenset(
     {
         "online",
@@ -83,6 +98,13 @@ def _resource(key: str) -> tuple[str, str, str, str] | None:
     stem, first, second = match.groups()
     resource = first.strip('"') if first else ""
     pool = second.strip('"') if second else ""
+    for prefix, pairs in GUEST_CAPACITY.items():
+        if stem.startswith(prefix) and resource and bool(pool) == prefix.startswith(
+            "proxmox_ve."
+        ):
+            metric = stem.removeprefix(prefix)
+            if any(metric in pair[:3] for pair in pairs):
+                return prefix, metric, resource, pool
     if stem.startswith(LEGACY_NODE) and resource:
         metric = stem.removeprefix(LEGACY_NODE)
         allowed = LEGACY_STORAGE_METRICS if pool else LEGACY_NODE_METRICS
@@ -131,6 +153,7 @@ SUMMARY_LABELS = {
     "derived": {
         "cluster.cpu": "CPU",
         "cluster.memory": "RAM usage",
+        "cluster.memory.used": "RAM used",
         "memory": "RAM usage",
         "root": "disk usage",
         "storage": "usage",
@@ -143,8 +166,10 @@ def is_proxmox_reading(key: str) -> bool:
     return key.startswith(DERIVED_PREFIX) or _resource(key) is not None
 
 
-def summary_name(key: str) -> str | None:
+def summary_name(key: str, original_name: str) -> str | None:
     """Label CPU and used capacity readings selected for Summary."""
+    if key.startswith(GUEST_PERCENT_PREFIX):
+        return original_name
     if key.startswith(DERIVED_PREFIX):
         if (match := KEY.fullmatch(key.removeprefix(DERIVED_PREFIX))) is None:
             return None
@@ -155,6 +180,13 @@ def summary_name(key: str) -> str | None:
     else:
         return None
 
+    if family in GUEST_CAPACITY:
+        for used, _, percentage, label in GUEST_CAPACITY[family]:
+            if metric == used:
+                return _guest_name(original_name, family, node, pool, f"{label} used")
+            if metric == percentage:
+                return _guest_name(original_name, family, node, pool, f"{label} usage")
+        return None
     label = SUMMARY_LABELS.get(family, {}).get(metric)
     if label is None:
         return None
@@ -166,10 +198,27 @@ def summary_name(key: str) -> str | None:
     return f"{node}/{pool} {label}" if pool else f"{node} {label}"
 
 
+def _guest_name(name: str, family: str, node: str, guest_id: str, label: str) -> str:
+    """Use the guest label supplied by Zabbix, falling back to the guest ID."""
+    title, separator, _ = name.rpartition(": ")
+    if not separator:
+        kind = "LXC" if "lxc" in family else "VM"
+        if guest_id:
+            title = f"{node.removeprefix('node/')} {kind} {guest_id}"
+        else:
+            title = f"{kind} {node.rsplit('/', 1)[-1]}"
+    return f"{title} {label}"
+
+
 def is_summary_input(key: str) -> bool:
-    """Keep legacy capacity and online checks available to usage calculations."""
+    """Keep capacity totals and online checks available to usage calculations."""
     resource = _resource(key)
-    return resource is not None and resource[:2] in {
+    if resource is None:
+        return False
+    family, metric, _, _ = resource
+    if family in GUEST_CAPACITY:
+        return any(metric == total for _, total, _, _ in GUEST_CAPACITY[family])
+    return resource[:2] in {
         ("legacy", "online"),
         ("legacy", "memtotal"),
         ("legacy", "roottotal"),
@@ -191,13 +240,14 @@ def _value(item: Item | None, unit: str | None) -> float | int | None:
 
 
 def _ratio(used: float, total: float) -> float | None:
-    return 100 * used / total if total > 0 else None
+    return used / total * 100 if total > 0 and used <= total else None
 
 
 def derived_items(items: Mapping[str, Item]) -> dict[str, Item]:
-    """Create legacy utilization sensors from the visible item inventory and readings."""
+    """Calculate missing utilization and legacy cluster capacity."""
     nodes = defaultdict(dict)
     pools = defaultdict(dict)
+    guests = defaultdict(dict)
     native_cluster = defaultdict(set)
     for item in items.values():
         if (resource := _resource(item.key)) is None:
@@ -211,6 +261,8 @@ def derived_items(items: Mapping[str, Item]) -> dict[str, Item]:
                 nodes[item.host_id].setdefault(node, {})[metric] = item
         elif family == "cluster":
             native_cluster[item.host_id].add(metric)
+        elif family in GUEST_CAPACITY:
+            guests[item.host_id, family, node, pool][metric] = item
 
     result: dict[str, Item] = {}
 
@@ -278,6 +330,25 @@ def derived_items(items: Mapping[str, Item]) -> dict[str, Item]:
     for (host, node, pool), metrics in pools.items():
         usage(host, node, pool, metrics)
 
+    for (_, family, node, guest_id), metrics in guests.items():
+        for used_key, total_key, percent_key, label in GUEST_CAPACITY[family]:
+            if (
+                percent_key in metrics
+                or used_key not in metrics
+                or total_key not in metrics
+            ):
+                continue
+            source = metrics[used_key]
+            used = _value(source, "B")
+            total = _value(metrics[total_key], "B")
+            add(
+                source,
+                f"guest_percent.{source.key}",
+                _guest_name(source.name, family, node, guest_id, f"{label} usage"),
+                "%",
+                _ratio(used, total) if used is not None and total is not None else None,
+            )
+
     for host, cluster in nodes.items():
         for node, metrics in cluster.items():
             usage(host, node, "", metrics)
@@ -311,6 +382,18 @@ def derived_items(items: Mapping[str, Item]) -> dict[str, Item]:
                 _ratio(sum(used), sum(total)) if used and total and all(total) else None
             )
             add(source, "cluster.memory", "Cluster memory utilization", "%", value)
+        if (
+            (source := sources.get("memused"))
+            and "memory.used" not in native_cluster[host]
+        ):
+            used = readings(host, "memused", "B")
+            add(
+                source,
+                "cluster.memory.used",
+                "Cluster RAM used",
+                "B",
+                sum(used) if used else None,
+            )
         for metric, direction in (("netin", "inbound"), ("netout", "outbound")):
             if source := sources.get(metric):
                 rates = readings(host, metric, "bps")
