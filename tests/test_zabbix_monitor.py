@@ -696,7 +696,7 @@ async def test_filesystem_defaults_to_gigabytes(
         assert state.attributes["unit_of_measurement"] == unit
         assert float(state.state) == pytest.approx(value)
 
-    assert async_rounded_state(hass, used, hass.states.get(used)) == "163.97"
+    assert async_rounded_state(hass, used, hass.states.get(used)) == "164.0"
     entity_registry.async_get(hass).async_update_entity_options(
         used, "sensor", {"unit_of_measurement": "TB"}
     )
@@ -766,7 +766,7 @@ async def test_resource_percentage_names(hass: HomeAssistant, zabbix: FakeZabbix
         if label == "Disk usage (/)":
             assert state.attributes["unit_of_measurement"] == "%"
             assert state.attributes["zabbix_disk_used_percent"] == 13
-            assert async_rounded_state(hass, sensor, state) == "13"
+            assert async_rounded_state(hass, sensor, state) == "13.0"
         else:
             assert "zabbix_disk_used_percent" not in state.attributes
     assert registry.async_get(sensors[1]).name == "Root storage"
@@ -963,7 +963,7 @@ async def test_percentage_display_precision(hass: HomeAssistant, zabbix: FakeZab
     await hass.async_block_till_done()
     state = hass.states.get(sensor)
     assert state.state == "99.527318"
-    assert async_rounded_state(hass, sensor, state) == "100"
+    assert async_rounded_state(hass, sensor, state) == "99.5"
 
     entity_registry.async_get(hass).async_update_entity_options(
         sensor, "sensor", {"display_precision": 2}
@@ -1686,7 +1686,7 @@ async def test_summary_derives_mac_memory_percentage(
         assert state.attributes["friendly_name"].endswith("Memory usage")
         assert state.attributes["unit_of_measurement"] == "%"
         assert float(state.state) == pytest.approx(59.9)
-        assert async_rounded_state(hass, sensor_id, state) == "60"
+        assert async_rounded_state(hass, sensor_id, state) == "59.9"
     for item_id in ("200", "203"):
         amount = entity_id(hass, entry, "sensor", f"item_{item_id}")
         state = hass.states.get(amount)

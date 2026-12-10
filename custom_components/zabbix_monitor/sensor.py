@@ -127,12 +127,15 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
 
     @property
     def suggested_display_precision(self) -> int | None:
-        """Use whole percentages and two decimals for uptime and capacity in Summary."""
-        if self.device_class == SensorDeviceClass.DURATION or (
-            self._summary and self.suggested_unit_of_measurement is not None
-        ):
+        """Suggest display precision for duration, capacity, and percentage readings."""
+        if self.device_class == SensorDeviceClass.DURATION:
             return 2
-        return 0 if self.native_unit_of_measurement == PERCENTAGE else None
+        if (
+            self.suggested_unit_of_measurement is not None
+            or self.native_unit_of_measurement == PERCENTAGE
+        ):
+            return 1
+        return None
 
     @property
     def suggested_unit_of_measurement(self) -> str | None:
