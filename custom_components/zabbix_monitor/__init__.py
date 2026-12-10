@@ -1,12 +1,14 @@
 """Import Zabbix monitoring data into Home Assistant."""
 
+from dataclasses import replace
+
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry
 from homeassistant.helpers.storage import Store
 
-from .api import Host
+from .api import Host, ImportScope
 from .const import DOMAIN
 from .coordinator import ZabbixConfigEntry, ZabbixCoordinator
 from .entity import async_remove_excluded_imports, async_watch_import_visibility
@@ -64,20 +66,39 @@ async def async_remove_config_entry_device(
     entry: ZabbixConfigEntry,
     device: device_registry.DeviceEntry,
 ) -> bool:
-    """Allow removal of hosts absent from a successfully refreshed inventory."""
+    """Remove the machine from the import before Home Assistant deletes it."""
     if entry.state is not ConfigEntryState.LOADED:
         return False
-    coordinator = entry.runtime_data
-    if not coordinator.last_update_success:
+    if not entry.runtime_data.last_update_success:
         return False
+
     prefix = f"{entry.entry_id}_"
-    return any(
-        domain == DOMAIN
-        and identifier.startswith(prefix)
-        and (host_id := identifier.removeprefix(prefix)).isdecimal()
-        and host_id not in coordinator.data.hosts
-        for domain, identifier in device.identifiers
-    )
+    for domain, identifier in device.identifiers:
+        if domain != DOMAIN or not identifier.startswith(prefix):
+            continue
+        host_id = identifier.removeprefix(prefix)
+        if not host_id.isdecimal():
+            continue
+
+        scope = ImportScope.from_options(entry.options)
+        if scope.host_ids is None:
+            if host_id in scope.excluded_host_ids:
+                return True
+            scope = replace(scope, excluded_host_ids=(*scope.excluded_host_ids, host_id))
+        elif host_id in scope.host_ids:
+            scope = replace(
+                scope, host_ids=tuple(key for key in scope.host_ids if key != host_id)
+            )
+        else:
+            return True
+
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, **scope.as_options()}
+        )
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+        return True
+
+    return False
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> None:

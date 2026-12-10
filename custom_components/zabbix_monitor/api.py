@@ -71,6 +71,7 @@ class ImportScope:
     tag_name: str = ""
     tag_value: str = ""
     host_ids: tuple[str, ...] | None = None
+    excluded_host_ids: tuple[str, ...] = ()
 
     @classmethod
     def from_options(cls, options: Mapping[str, Any]) -> ImportScope:
@@ -80,6 +81,7 @@ class ImportScope:
             options.get("tag_name", "").strip(),
             options.get("tag_value", "").strip(),
             tuple(options["host_ids"]) if "host_ids" in options else None,
+            tuple(options.get("excluded_host_ids", ())),
         )
 
     def as_options(self) -> dict[str, Any]:
@@ -87,6 +89,11 @@ class ImportScope:
         return {
             "host_groups": list(self.group_ids),
             **({"host_ids": list(self.host_ids)} if self.host_ids is not None else {}),
+            **(
+                {"excluded_host_ids": list(self.excluded_host_ids)}
+                if self.excluded_host_ids
+                else {}
+            ),
             "tag_name": self.tag_name,
             "tag_value": self.tag_value,
         }
@@ -245,9 +252,11 @@ class ZabbixClient:
             },
         )
         try:
+            excluded = set(scope.excluded_host_ids)
             return {
                 row["hostid"]: Host(row["hostid"], row["name"], row.get("host", ""))
                 for row in rows
+                if row["hostid"] not in excluded
             }
         except (KeyError, TypeError) as err:
             raise ZabbixError("Unexpected host in the Zabbix API response") from err

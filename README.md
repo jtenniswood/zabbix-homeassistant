@@ -32,6 +32,8 @@ To change the import later, choose **Configure** on the integration. Host groups
 
 Existing imports that were filtered by an item tag keep that filter when you change their import settings.
 
+To remove a machine from Home Assistant, open its three-dot menu on the Zabbix integration page and choose **Delete**. This removes the machine and its entities from the import. You can add the machine again in **Configure**.
+
 ## Updates
 
 Each merge to `main` publishes a numbered release with the install ZIP and release notes. Marketplace and HACS offer the release when they next check for updates. If you added the repository as a link in Marketplace, connect your GitHub account so Marketplace can check for updates. [Home Assistant release and update guide](https://contributors.home-assistant.io/marketplace/guides/releases/)

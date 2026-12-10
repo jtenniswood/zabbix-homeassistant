@@ -125,7 +125,7 @@ class ImportSteps:
             )
             try:
                 self._hosts = await self._client.async_hosts(
-                    replace(self._scope, host_ids=None)
+                    replace(self._scope, host_ids=None, excluded_host_ids=())
                 )
             except ZabbixError:
                 errors["base"] = "preview_failed"
@@ -164,7 +164,9 @@ class ImportSteps:
                 return await self.async_step_scope()
             if not empty_group:
                 self._scope = replace(
-                    self._scope, host_ids=tuple(sorted(user_input["host_ids"]))
+                    self._scope,
+                    host_ids=tuple(sorted(user_input["host_ids"])),
+                    excluded_host_ids=(),
                 )
             self._mode = user_input[CONF_IMPORT_MODE]
             try:
@@ -199,7 +201,12 @@ class ImportSteps:
         else:
             fields[
                 vol.Required(
-                    "host_ids", default=list(hosts if selected is None else selected)
+                    "host_ids",
+                    default=(
+                        [key for key in hosts if key not in self._scope.excluded_host_ids]
+                        if selected is None
+                        else list(selected)
+                    ),
                 )
             ] = SelectSelector(
                 SelectSelectorConfig(
@@ -526,6 +533,7 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
     def _finish_import(self) -> ConfigFlowResult:
         options = dict(self.config_entry.options)
         options.pop("host_ids", None)
+        options.pop("excluded_host_ids", None)
         options.pop(CONF_PENDING_ENTITY_REMOVALS, None)
         if self._pending_removals:
             options[CONF_PENDING_ENTITY_REMOVALS] = self._pending_removals
