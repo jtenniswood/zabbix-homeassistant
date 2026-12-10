@@ -13,7 +13,7 @@ from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from yarl import URL
 
-from .metadata import ValueMapping, mapped_label
+from .metadata import ValueMapping, mapped_label, sensor_name
 from .summary import EntitySelection
 
 ENDPOINT = "api_jsonrpc.php"
@@ -329,14 +329,18 @@ class ZabbixClient:
                 if row["hostid"] not in hosts or value_type == BINARY_VALUE_TYPE:
                     continue
                 value_map = row.get("valuemap") or {}
+                key = row["key_"]
+                unit = (
+                    (row["units"].removeprefix("!") or None)
+                    if value_type in {"0", "3"}
+                    else None
+                )
                 item = Item(
                     id=row["itemid"],
                     host_id=row["hostid"],
-                    name=row["name"],
-                    key=row["key_"],
-                    unit=(row["units"].removeprefix("!") or None)
-                    if value_type in {"0", "3"}
-                    else None,
+                    name=sensor_name(row["name"], key, unit),
+                    key=key,
+                    unit=unit,
                     value_type=value_type,
                     tags=tuple(
                         (tag["tag"], tag["value"]) for tag in row.get("tags", ())

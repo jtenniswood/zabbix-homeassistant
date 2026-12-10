@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 import regex
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.components.sensor.const import DEVICE_CLASS_STATE_CLASSES
+from homeassistant.const import PERCENTAGE
 
 RATE_UNITS = {
     "bps": "bit/s",
@@ -35,6 +36,13 @@ DEVICE_CLASSES = {
 }
 DATA_SIZE_MEASUREMENTS = ("vfs.fs.size[", "vm.memory.size[")
 STATE_CLASS_TAG = "ha_state_class"
+RESOURCE_PERCENTAGE_NAMES = {
+    "system.cpu.util": "CPU usage",
+    "vm.memory.util": "Memory usage",
+    "vm.memory.size[pused]": "Memory usage",
+    "vm.memory.size[pavailable]": "Memory available",
+}
+FILESYSTEM_PERCENTAGE_NAMES = {"pused": "Disk usage", "pfree": "Disk available"}
 NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[KMGTsmhdw]?"
 RANGE = re.compile(rf"^({NUMBER})(?:\s*-\s*({NUMBER}))?$")
 SUFFIXES = {
@@ -48,6 +56,24 @@ SUFFIXES = {
     "d": 86400,
     "w": 604800,
 }
+
+
+def sensor_name(name: str, key: str, unit: str | None) -> str:
+    """Give common resource percentages consistent names across templates."""
+    if unit != PERCENTAGE:
+        return name
+    if label := RESOURCE_PERCENTAGE_NAMES.get(key):
+        return label
+    kind, _, parameters = key.partition("[")
+    if kind in {"vfs.fs.size", "vfs.fs.dependent.size", "vfs.fs.dependent"} and (
+        parameters.endswith("]")
+    ):
+        mount, _, mode = parameters[:-1].rpartition(",")
+        if (mount := mount.strip().removeprefix('"').removesuffix('"')) and (
+            label := FILESYSTEM_PERCENTAGE_NAMES.get(mode.strip())
+        ):
+            return f"{label} ({mount})"
+    return name
 
 
 @dataclass(frozen=True)

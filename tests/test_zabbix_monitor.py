@@ -705,6 +705,47 @@ async def test_filesystem_defaults_to_gigabytes(
     assert float(state.state) == pytest.approx(0.16397205504)
 
 
+async def test_resource_percentage_names(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Update default names and preserve existing IDs, values, and user names."""
+    readings = [
+        ("system.cpu.util", "CPU utilisation", "CPU usage", "4"),
+        ("vfs.fs.dependent.size[/,pused]", "Disk / utilisation", "Disk usage (/)", "33"),
+        ("vm.memory.size[pavailable]", "Available memory in %", "Memory available", "75"),
+        ("vm.memory.util", "Memory utilization", "Memory usage", "25"),
+        (
+            'vfs.fs.size["/data,backup",pfree]',
+            "Free space",
+            "Disk available (/data,backup)",
+            "67",
+        ),
+        ("system.cpu.util[,idle]", "CPU idle time", "CPU idle time", "96"),
+        ("vfs.fs.dependent.inode[/,pfree]", "Free inodes", "Free inodes", "90"),
+    ]
+    zabbix.items = [
+        item(str(i), key_=key, name=name, lastvalue=value)
+        for i, (key, name, _, value) in enumerate(readings, 200)
+    ]
+
+    with patch(
+        "custom_components.zabbix_monitor.api.sensor_name",
+        side_effect=lambda name, key, unit: name,
+    ):
+        entry = (await configure(hass))["result"]
+    sensors = [
+        entity_id(hass, entry, "sensor", f"item_{i}")
+        for i in range(200, 200 + len(readings))
+    ]
+    registry = entity_registry.async_get(hass)
+    registry.async_update_entity(sensors[1], name="Root storage")
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    for sensor, (_, _, label, value) in zip(sensors, readings, strict=True):
+        assert registry.async_get(sensor).original_name == label
+        assert float(hass.states.get(sensor).state) == float(value)
+    assert registry.async_get(sensors[1]).name == "Root storage"
+
+
 async def test_percentage_display_precision(hass: HomeAssistant, zabbix: FakeZabbix):
     """Update an existing sensor's display default and retain its exact state."""
     zabbix.items = [

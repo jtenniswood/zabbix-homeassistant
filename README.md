@@ -54,7 +54,7 @@ Recognized temperature, power, data-rate, and disk or memory size readings use H
 
 Filesystem space readings reported in bytes default to GB. You can choose TB or another supported unit in Home Assistant's entity settings.
 
-Percentage sensors display whole numbers by default. Home Assistant keeps the full reading for history and automations, and you can choose a different display precision in the entity settings.
+Common resource percentages use labels such as **CPU usage**, **Disk usage (/)**, and **Memory available**. Percentage sensors display whole numbers by default. Home Assistant keeps the full reading for history and automations, and you can choose a different display precision in the entity settings.
 
 Zabbix value maps add a `zabbix_display_value` attribute. For example, a UPS status of `1` might have the display value **On battery**. Use the original sensor value or the display attribute in automations.
 
