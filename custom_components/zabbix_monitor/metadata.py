@@ -1,14 +1,16 @@
-"""Map supported Zabbix units and value maps to Home Assistant metadata."""
+"""Map Zabbix readings to Home Assistant display and measurement metadata."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 import regex
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.components.sensor.const import DEVICE_CLASS_STATE_CLASSES
+from homeassistant.const import PERCENTAGE, UnitOfTime
 
 RATE_UNITS = {
     "bps": "bit/s",
@@ -35,6 +37,19 @@ DEVICE_CLASSES = {
 }
 DATA_SIZE_MEASUREMENTS = ("vfs.fs.size[", "vm.memory.size[")
 STATE_CLASS_TAG = "ha_state_class"
+HOST_MACRO = re.compile(r"\{HOST\.(?:HOST|NAME)[1-9]?\}", re.IGNORECASE)
+LABEL_WORD = re.compile(r"(?<![\w./{-])[^\W\d_]+(?![\w./}-])")
+RESOURCE_PERCENTAGE_NAMES = {
+    "system.cpu.util": "CPU usage",
+    "vm.memory.util": "Memory usage",
+    "vm.memory.size[pused]": "Memory usage",
+    "vm.memory.size[pavailable]": "Memory available",
+}
+RESOURCE_ICONS = (
+    (("system.cpu.",), "mdi:cpu-64-bit"),
+    (("vfs.fs.", "vfs.dev."), "mdi:harddisk"),
+    (("vm.memory.",), "mdi:memory"),
+)
 NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[KMGTsmhdw]?"
 RANGE = re.compile(rf"^({NUMBER})(?:\s*-\s*({NUMBER}))?$")
 SUFFIXES = {
@@ -48,6 +63,62 @@ SUFFIXES = {
     "d": 86400,
     "w": 604800,
 }
+
+
+def trigger_name(description: str, host_names: Iterable[str]) -> str:
+    """Drop a redundant host prefix and use sentence case for the display label."""
+    label = description.strip()
+    prefix, _, remainder = label.partition(":")
+    prefix = prefix.rstrip().casefold()
+    if prefix and remainder.strip() and (
+        HOST_MACRO.fullmatch(prefix)
+        or any(prefix == name.casefold() for name in host_names)
+    ):
+        label = remainder.lstrip()
+    label = label[:1].upper() + label[1:]
+    return LABEL_WORD.sub(
+        lambda word: word[0].lower()
+        if word.start() and len(word[0]) > 1 and word[0].istitle()
+        else word[0],
+        label,
+    )
+
+
+def filesystem_percentage(key: str, unit: str | None) -> tuple[str, str] | None:
+    """Get the mount point and percentage mode of a filesystem space item."""
+    kind, _, parameters = key.partition("[")
+    if (
+        unit != PERCENTAGE
+        or kind not in {"vfs.fs.size", "vfs.fs.dependent.size", "vfs.fs.dependent"}
+        or not parameters.endswith("]")
+    ):
+        return None
+    mount, _, mode = parameters[:-1].rpartition(",")
+    mount = mount.strip().removeprefix('"').removesuffix('"')
+    mode = mode.strip()
+    return (mount, mode) if mount and mode in {"pused", "pfree"} else None
+
+
+def sensor_name(name: str, key: str, unit: str | None) -> str:
+    """Give common resource percentages consistent names across templates."""
+    if unit != PERCENTAGE:
+        return name
+    if label := RESOURCE_PERCENTAGE_NAMES.get(key):
+        return label
+    if filesystem := filesystem_percentage(key, unit):
+        mount, _ = filesystem
+        return f"Free disk space ({mount})"
+    return name
+
+
+def item_icon(key: str) -> str | None:
+    """Identify common resources by their Zabbix item keys."""
+    if key.partition("[")[0] == "system.uptime":
+        return "mdi:timer-outline"
+    return next(
+        (icon for prefixes, icon in RESOURCE_ICONS if key.startswith(prefixes)),
+        None,
+    )
 
 
 @dataclass(frozen=True)
@@ -69,8 +140,14 @@ def sensor_metadata(
     if not numeric:
         return SensorMetadata(None)
 
-    unit = RATE_UNITS.get(unit, unit)
-    device_class = DEVICE_CLASSES.get(unit)
+    if unit == "uptime" or (
+        key.partition("[")[0] == "system.uptime" and unit in {None, UnitOfTime.SECONDS}
+    ):
+        unit = UnitOfTime.SECONDS
+        device_class = SensorDeviceClass.DURATION
+    else:
+        unit = RATE_UNITS.get(unit, unit)
+        device_class = DEVICE_CLASSES.get(unit)
     explicit = dict(tags).get(STATE_CLASS_TAG)
     if explicit:
         state_class = next(

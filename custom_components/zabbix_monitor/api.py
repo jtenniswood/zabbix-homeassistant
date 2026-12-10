@@ -13,7 +13,7 @@ from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from yarl import URL
 
-from .metadata import ValueMapping, mapped_label
+from .metadata import ValueMapping, mapped_label, sensor_name, trigger_name
 from .summary import EntitySelection
 
 ENDPOINT = "api_jsonrpc.php"
@@ -122,6 +122,7 @@ class Host:
 
     id: str
     name: str
+    technical_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -151,6 +152,7 @@ class Trigger:
     name: str
     severity: int
     is_problem: bool | None
+    item_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -237,13 +239,16 @@ class ZabbixClient:
         rows = await self.async_rows(
             "host.get",
             {
-                "output": ["hostid", "name"],
+                "output": ["hostid", "name", "host"],
                 "monitored_hosts": True,
                 **scope.host_filters,
             },
         )
         try:
-            return {row["hostid"]: Host(row["hostid"], row["name"]) for row in rows}
+            return {
+                row["hostid"]: Host(row["hostid"], row["name"], row.get("host", ""))
+                for row in rows
+            }
         except (KeyError, TypeError) as err:
             raise ZabbixError("Unexpected host in the Zabbix API response") from err
 
@@ -329,14 +334,18 @@ class ZabbixClient:
                 if row["hostid"] not in hosts or value_type == BINARY_VALUE_TYPE:
                     continue
                 value_map = row.get("valuemap") or {}
+                key = row["key_"]
+                unit = (
+                    (row["units"].removeprefix("!") or None)
+                    if value_type in {"0", "3"}
+                    else None
+                )
                 item = Item(
                     id=row["itemid"],
                     host_id=row["hostid"],
-                    name=row["name"],
-                    key=row["key_"],
-                    unit=(row["units"].removeprefix("!") or None)
-                    if value_type in {"0", "3"}
-                    else None,
+                    name=sensor_name(row["name"], key, unit),
+                    key=key,
+                    unit=unit,
                     value_type=value_type,
                     tags=tuple(
                         (tag["tag"], tag["value"]) for tag in row.get("tags", ())
@@ -414,6 +423,7 @@ class ZabbixClient:
             "output": ["triggerid", "description", "state", "priority", "value"],
             "monitored": True,
             "selectHosts": ["hostid"],
+            "selectItems": ["key_"],
             **scope.host_filters,
         }
         if scope.tag_name:
@@ -439,11 +449,23 @@ class ZabbixClient:
                 trigger = Trigger(
                     id=row["triggerid"],
                     host_ids=host_ids,
-                    name=row["description"],
+                    name=trigger_name(
+                        row["description"],
+                        (
+                            name
+                            for host_id in host_ids
+                            for name in (
+                                hosts[host_id].name, hosts[host_id].technical_name
+                            )
+                        ),
+                    ),
                     severity=int(row["priority"]),
                     is_problem=str(row["value"]) == "1"
                     if str(row["state"]) == "0"
                     else None,
+                    item_keys=tuple(
+                        item.get("key_", "") for item in row.get("items", ())
+                    ),
                 )
                 triggers[trigger.id] = trigger
         except (KeyError, TypeError, ValueError) as err:
