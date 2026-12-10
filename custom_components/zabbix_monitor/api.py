@@ -295,7 +295,7 @@ class ZabbixClient:
             self._inventory_at = now
             self._inventory_scope = scope
         hosts, inventory = self._inventory
-        selected = selection.select_items(inventory) if selection else inventory
+        selected = selection.items_to_poll(inventory) if selection else inventory
         items, triggers = await asyncio.gather(
             self._async_readings(scope, selected),
             self._async_triggers(scope, hosts, inventory),

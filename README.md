@@ -1,6 +1,6 @@
 # Zabbix Monitor for Home Assistant
 
-Bring your Zabbix monitoring into Home Assistant dashboards and automations. **Choose manually** imports just the readings and problem triggers you select. **Summary** shows a few key readings and one **Needs attention** sensor per host. **Full import** makes every eligible reading and trigger an entity. Home Assistant refreshes imported readings every minute.
+Bring your Zabbix monitoring into Home Assistant dashboards and automations. **Choose manually** imports just the readings and problem triggers you select. **Summary** shows a few key readings and one **Health** sensor per host. **Full import** makes every eligible reading and trigger an entity. Home Assistant refreshes imported readings every minute.
 
 | Zabbix data | Home Assistant |
 | --- | --- |
@@ -24,7 +24,7 @@ In manual mode, new items and triggers appear in the picker. You decide which on
 2. Go to **Settings → Devices & services → Add integration** and select **Zabbix Monitor**.
 3. Enter the URL you use to open Zabbix, for example `https://monitoring.example.com/zabbix`. A full URL ending in `api_jsonrpc.php` also works. Enter your API token and keep TLS verification enabled for a trusted HTTPS certificate.
 4. Select the **Host groups** you want to browse. Leave the groups blank to see all visible machines.
-5. Under **Choose machines**, check the machines or targets to include. With **Choose manually**, you see a sensor checklist for each checked machine in turn. **Summary** picks key readings and a **Needs attention** sensor. **Full import** includes every eligible reading and problem sensor on the checked machines.
+5. Under **Choose machines**, check the machines or targets to include. With **Choose manually**, you see a sensor checklist for each checked machine in turn. **Summary** picks key readings and a **Health** sensor. **Full import** includes every eligible reading and problem sensor on the checked machines.
 6. Review the sensor names under each machine. You can change machines, groups, or individual choices before selecting **Apply this selection**.
 7. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
 
@@ -44,9 +44,9 @@ In **Settings → Devices & services → Zabbix Monitor → Configure**, choose 
 
 ## Use a smaller device summary
 
-In **Summary** mode, most monitored hosts get up to four recognized readings. For hosts with resource metrics, Summary prioritizes host status or reachability, overall CPU utilization, memory, and free storage ahead of ping latency and packet loss. It prefers available memory and free disk space when Zabbix supplies them. For VMware hypervisors, it can use the host's overall status, CPU percentage, used memory, and free space on a datastore. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
+In **Summary** mode, most monitored hosts gets up to four recognized readings. For hosts with resource metrics, Summary prioritizes host status or reachability, overall CPU utilization, memory, and free storage ahead of ping latency and packet loss. It prefers available memory and free disk space when Zabbix supplies them. When a template such as macOS reports available and total memory in bytes, Summary uses those values to show the available memory percentage. For VMware hypervisors, it can use the host's overall status, CPU percentage, used memory, and free space on a datastore. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
 
-**Needs attention** turns on for active High or Disaster triggers in the configured import scope. The sensor shows unknown if the token cannot read triggers, or if a serious trigger's state is unknown and no serious problem is currently known.
+**Health** shows **Unhealthy** when a High or Disaster trigger is active in the configured import scope and **Healthy** when all such triggers are clear. The sensor shows **Unknown** if the token cannot read triggers, or if a serious trigger's state is unknown and no serious problem is currently known.
 
 For an existing installation, go to **Configure** and select **Summary**. Before you apply the change, add any entities your dashboards or automations depend on as extras. You can import a removed entity again by adding it as an extra or switching to **Full import**.
 

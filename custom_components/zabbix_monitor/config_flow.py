@@ -266,7 +266,7 @@ class ImportSteps:
         for trigger in triggers.values():
             sensors[trigger.host_ids[0]].append(trigger.name)
         for host_id in candidate.attention:
-            sensors[host_id].append("Needs attention")
+            sensors[host_id].append("Health")
 
         def display_name(name: str) -> str:
             # Names originate in Zabbix and appear in a Markdown form description.
@@ -359,7 +359,7 @@ class ImportSteps:
         saved = self._choices.get(host_id, [])
         defaults = EntitySelection(
             include_summary=self._mode == MODE_SUMMARY
-        ).default_item_ids(self._preview.items)
+        ).project(self._preview).items
         choices = {
             f"item_{item.id}": f"{item.name} ({item.key})"
             for item in self._preview.items.values()

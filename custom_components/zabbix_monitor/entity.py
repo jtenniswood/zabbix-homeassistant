@@ -18,6 +18,7 @@ from .const import CONF_PENDING_DEVICE_REMOVALS, DOMAIN
 from .coordinator import ZabbixConfigEntry, ZabbixCoordinator
 from .summary import (
     CONF_PENDING_ENTITY_REMOVALS,
+    DERIVED_MEMORY_ITEM_PREFIX,
     HOST_ENTITY_PREFIXES,
     import_entity_keys,
 )
@@ -154,7 +155,8 @@ def async_watch_import_visibility(entry: ZabbixConfigEntry) -> None:
                 if entity.hidden_by is entity_registry.RegistryEntryHider.INTEGRATION:
                     registry.async_update_entity(entity.entity_id, hidden_by=None)
             elif (
-                coordinator.selection is not None or key.startswith("attention_")
+                coordinator.selection is not None
+                or key.startswith(("attention_", f"item_{DERIVED_MEMORY_ITEM_PREFIX}"))
             ) and entity.hidden_by is None:
                 registry.async_update_entity(
                     entity.entity_id,
@@ -176,12 +178,13 @@ class ZabbixEntity(CoordinatorEntity[ZabbixCoordinator]):
         host: Host,
         entity_type: str,
         zabbix_id: str,
-        name: str,
+        name: str | None = None,
     ) -> None:
         """Use stable Zabbix IDs scoped to the Home Assistant config entry."""
         super().__init__(entry.runtime_data)
         self._attr_unique_id = f"{entry.entry_id}_{entity_type}_{zabbix_id}"
-        self._attr_name = name
+        if name is not None:
+            self._attr_name = name
         endpoint = URL(entry.data[CONF_URL])
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{entry.entry_id}_{host.id}")},
