@@ -36,9 +36,9 @@ Each merge to `main` publishes a numbered release with the install ZIP and relea
 
 ## Manage individual entities
 
-In **Settings → Devices & services → Zabbix Monitor → Configure → Manage imported entities**, choose your groups and machines, then select **Choose manually** to edit the sensor checklist for each machine. The preview lists existing entities that would stop updating. Changes take effect when you apply the preview.
+In **Settings → Devices & services → Zabbix Monitor → Configure**, choose your groups and machines, then select **Choose manually** to edit the sensor checklist for each machine. The preview lists existing entities that would stop updating. Changes take effect when you apply the preview.
 
-An excluded entity that was previously imported becomes unavailable. Home Assistant keeps its ID and restores it if you select it again. Each Zabbix connection still has a **Last successful connection** sensor. Incident and service-level entities have their own settings under **Configure**.
+An excluded entity that was previously imported becomes unavailable. Home Assistant keeps its ID and restores it if you select it again. Each Zabbix connection still has a **Last successful connection** sensor.
 
 ## Use a smaller device summary
 
@@ -46,7 +46,7 @@ In **Summary** mode, each monitored host gets up to four recognized readings suc
 
 **Needs attention** turns on for active High or Disaster triggers in the configured import scope. The sensor shows unknown if the token cannot read triggers, or if a serious trigger's state is unknown and no serious problem is currently known.
 
-For an existing installation, go to **Configure → Manage imported entities** and select **Summary**. Before you apply the change, the preview lists the entity IDs that would stop updating. Add any entities your dashboards or automations depend on as extras. Summary hides excluded entities from default views and stops updating them. Their Home Assistant IDs and any visibility settings you set are kept. Add them back as extras or switch to **Full import** to resume updates. Existing setups keep their current import until you apply a change.
+For an existing installation, go to **Configure** and select **Summary**. Before you apply the change, the preview lists the entity IDs that would stop updating. Add any entities your dashboards or automations depend on as extras. Summary hides excluded entities from default views and stops updating them. Their Home Assistant IDs and any visibility settings you set are kept. Add them back as extras or switch to **Full import** to resume updates. Existing setups keep their current import until you apply a change.
 
 ## Charts, counters, and value maps
 
@@ -58,19 +58,19 @@ Zabbix value maps add a `zabbix_display_value` attribute. For example, a UPS sta
 
 Open a sensor's attributes to see `zabbix_last_measured`, the timestamp Zabbix attached to the reading. The Zabbix instance device has a **Last successful connection** sensor, which keeps its last value during an outage.
 
-To alert on an aging reading, choose **Configure → Set a reading age limit** and select the item. For example, give a weekly backup eight days by setting a limit of 192 hours. Use the resulting stale reading sensor in an automation. Enter zero to remove the alert. If Zabbix has never supplied a sample timestamp, the stale sensor shows unknown. Zabbix's **Max history display period** setting determines how far back its latest-value API can see.
+Reading age limits saved by earlier versions continue to drive their stale reading sensors. If Zabbix has never supplied a sample timestamp, the stale sensor shows unknown. Zabbix's **Max history display period** setting determines how far back its latest-value API can see.
 
 ## Monitor incidents
 
-Choose **Configure → Configure Zabbix incidents** to add **Open problems**, **Unacknowledged problems**, **Highest active severity**, and an **Incident activity** event entity. The open problem count includes links for the highest-priority problems in its attributes. This option uses the configured import scope and requires `problem.get` for the overview and `event.get` for activity.
+Installations with incident monitoring enabled in an earlier version continue to provide **Open problems**, **Unacknowledged problems**, **Highest active severity**, and an **Incident activity** event entity. The open problem count includes links for the highest-priority problems in its attributes. This option uses the configured import scope and requires `problem.get` for the overview and `event.get` for activity.
 
 The activity entity publishes `opened` and `recovered` events. A recovered event includes a duration in seconds when Zabbix still has the matching records. You can use the entity in an automation even when a problem opens and closes between polls. The first connection starts tracking the current event position. Later refreshes resume from the saved position. The suppression option uses the status Zabbix returns when the event is read.
 
 ## Track service availability
 
-Choose **Configure → Configure service availability**, select a Zabbix service-level agreement, and choose its services. Each selected service gets **Availability** and **Downtime budget** sensors for the current reporting period. Their attributes show the period and target. A negative budget means the allowed downtime has already been exceeded.
+Services selected in an earlier version continue to provide **Availability** and **Downtime budget** sensors for the current reporting period. Their attributes show the period and target. A negative budget means the allowed downtime has already been exceeded.
 
-The service metrics use the service permissions configured in Zabbix. Allow `sla.get`, `service.get`, and `sla.getsli` for the token's role. Home Assistant refreshes the selected agreements every five minutes, and Zabbix applies its configured schedule and excluded downtime.
+The service metrics use the service permissions configured in Zabbix. Allow `sla.get` and `sla.getsli` for the token's role. Home Assistant refreshes the selected agreements every five minutes, and Zabbix applies its configured schedule and excluded downtime.
 
 ## Troubleshooting
 
