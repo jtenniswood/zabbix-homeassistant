@@ -1,11 +1,12 @@
 """Exercise the integration through a real Home Assistant config entry."""
 
 from http import HTTPStatus
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 import pytest
 from aiohttp import ClientConnectionError, ClientSession
 from homeassistant import config_entries
+from homeassistant.components.sensor import async_rounded_state
 from homeassistant.const import (
     EVENT_STATE_CHANGED,
     STATE_OFF,
@@ -612,12 +613,96 @@ async def test_native_sensor_metadata_and_value_labels(
     assert attrs("202")["device_class"] == "data_rate"
     assert attrs("203")["state_class"] == "measurement"
     assert attrs("204")["device_class"] == "data_size"
+    assert attrs("204")["unit_of_measurement"] == "B"
     assert "state_class" not in attrs("204")
     assert attrs("205")["device_class"] == "energy"
     assert "state_class" not in attrs("205")
     assert attrs("206")["state_class"] == "total_increasing"
     assert attrs("207")["zabbix_display_value"] == "On battery"
     assert hass.states.get(entity_id(hass, entry, "sensor", "item_207")).state == "1"
+
+
+@pytest.mark.parametrize("existing", [False, True])
+async def test_filesystem_defaults_to_gigabytes(
+    hass: HomeAssistant, zabbix: FakeZabbix, existing: bool
+):
+    """Use GB for filesystem bytes and honor a user's choice of TB."""
+    zabbix.items = [
+        item(
+            "200",
+            name="FS [/]: Space: Used",
+            key_="vfs.fs.dependent.size[/,used]",
+            units="B",
+            value_type="3",
+            lastvalue="163972055040",
+        ),
+        item("201", key_="vfs.fs.size[/,free]", units="B", lastvalue="500000000"),
+        item("202", key_="vfs.fs.dependent.size[/,pused]", units="%"),
+        item("203", key_="vfs.fs.size[/,total]", units="TB", lastvalue="2"),
+    ]
+    if existing:
+        with patch("custom_components.zabbix_monitor.sensor.FILESYSTEM_SIZE_KEYS", ()):
+            entry = (await configure(hass))["result"]
+        used = entity_id(hass, entry, "sensor", "item_200")
+        assert hass.states.get(used).attributes["unit_of_measurement"] == "B"
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    else:
+        entry = (await configure(hass))["result"]
+        used = entity_id(hass, entry, "sensor", "item_200")
+
+    for item_id, unit, value in (
+        ("200", "GB", 163.97205504),
+        ("201", "GB", 0.5),
+        ("202", "%", 12.5),
+        ("203", "TB", 2),
+    ):
+        state = hass.states.get(entity_id(hass, entry, "sensor", f"item_{item_id}"))
+        assert state.attributes["unit_of_measurement"] == unit
+        assert float(state.state) == pytest.approx(value)
+
+    assert async_rounded_state(hass, used, hass.states.get(used)) == "163.97"
+    entity_registry.async_get(hass).async_update_entity_options(
+        used, "sensor", {"unit_of_measurement": "TB"}
+    )
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get(used)
+    assert state.attributes["unit_of_measurement"] == "TB"
+    assert float(state.state) == pytest.approx(0.16397205504)
+
+
+async def test_percentage_display_precision(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Update an existing sensor's display default and retain its exact state."""
+    zabbix.items = [
+        item(
+            "200",
+            key_="vfs.fs.dependent.inode[/System/Volumes/Data,pfree]",
+            units="%",
+            lastvalue="99.527318",
+        )
+    ]
+    with patch(
+        "custom_components.zabbix_monitor.sensor.ZabbixItemSensor.suggested_display_precision",
+        new_callable=PropertyMock,
+        return_value=None,
+    ):
+        entry = (await configure(hass))["result"]
+    sensor = entity_id(hass, entry, "sensor", "item_200")
+    assert async_rounded_state(hass, sensor, hass.states.get(sensor)) == "99.527318"
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get(sensor)
+    assert state.state == "99.527318"
+    assert async_rounded_state(hass, sensor, state) == "100"
+
+    entity_registry.async_get(hass).async_update_entity_options(
+        sensor, "sensor", {"display_precision": 2}
+    )
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert async_rounded_state(hass, sensor, hass.states.get(sensor)) == "99.53"
 
 
 async def test_host_rename_and_retirement(hass: HomeAssistant, zabbix: FakeZabbix):
@@ -705,6 +790,7 @@ async def test_service_availability_current_period_and_budget(
     availability = entity_id(hass, entry, "sensor", "sla_50_91_availability")
     budget = entity_id(hass, entry, "sensor", "sla_50_91_budget")
     assert hass.states.get(availability).state == "99.8"
+    assert async_rounded_state(hass, availability, hass.states.get(availability)) == "100"
     assert hass.states.get(availability).attributes["service_level_objective"] == 99.9
     assert (
         hass.states.get(availability).attributes["period_start"]

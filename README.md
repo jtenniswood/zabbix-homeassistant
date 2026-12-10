@@ -4,7 +4,7 @@ Bring your Zabbix monitoring into Home Assistant dashboards and automations. **C
 
 | Zabbix data | Home Assistant |
 | --- | --- |
-| Enabled numeric items (CPU load, ping time, disk space, and similar readings) | Numeric sensors with the unit supplied by Zabbix |
+| Enabled numeric items (CPU load, ping time, disk space, and similar readings) | Numeric sensors with Home Assistant unit conversion where supported |
 | Enabled character, text, log, and JSON items | Sensors with the latest reading. For long readings, the state shows a preview and the full reading is available in the `zabbix_full_value` attribute |
 | Enabled Zabbix triggers | Problem binary sensors. **On** means Zabbix reports a problem. **Off** means the trigger is OK |
 
@@ -50,6 +50,10 @@ For an existing installation, go to **Configure** and select **Summary**. Before
 ## Charts, counters, and value maps
 
 Recognized temperature, power, data-rate, and disk or memory size readings use Home Assistant's native units and measurement statistics. Energy and generic data-size items reserve statistics for a Zabbix item tag named `ha_state_class`. Give the tag a value such as `total_increasing` for an accumulating counter that can reset, or `measurement` for a reading that can move in both directions. Home Assistant's rules for the sensor type determine which state classes are available.
+
+Filesystem space readings reported in bytes default to GB. You can choose TB or another supported unit in Home Assistant's entity settings.
+
+Percentage sensors display whole numbers by default. Home Assistant keeps the full reading for history and automations, and you can choose a different display precision in the entity settings.
 
 Zabbix value maps add a `zabbix_display_value` attribute. For example, a UPS status of `1` might have the display value **On battery**. Use the original sensor value or the display attribute in automations.
 
