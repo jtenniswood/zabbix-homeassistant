@@ -11,7 +11,7 @@ from homeassistant.const import PERCENTAGE
 
 from .capacity import capacity_totals
 from .metadata import capacity_key, cpu_mode
-from .proxmox import is_summary_key
+from .proxmox import is_summary_input, summary_name
 
 if TYPE_CHECKING:
     from .api import Item, Snapshot
@@ -160,7 +160,7 @@ class EntitySelection:
         for item in items.values():
             if item.key.casefold() == "zabbix[host,agent,available]":
                 continue
-            if is_summary_key(item.key):
+            if summary_name(item.key) is not None:
                 selected.add(item.id)
                 continue
             if ("ha_summary", "yes") in item.tags:
@@ -187,7 +187,9 @@ class EntitySelection:
         return {
             item.id: item
             for item in inventory.values()
-            if item.id in required or item.id in extras.get(item.host_id, ())
+            if item.id in required
+            or item.id in extras.get(item.host_id, ())
+            or (self.include_summary and is_summary_input(item.key))
         }
 
     def project(self, snapshot: Snapshot) -> Snapshot:
@@ -211,6 +213,13 @@ class EntitySelection:
             for item in snapshot.items.values()
             if item.id in raw_defaults or item.id in item_extras.get(item.host_id, ())
         }
+        if self.include_summary:
+            items = {
+                item_id: replace(item, name=name)
+                if (name := summary_name(item.key)) is not None
+                else item
+                for item_id, item in items.items()
+            }
         for source_id, total_id in memory_sources.items():
             reading = _memory_percentage(
                 snapshot.items[source_id], snapshot.items[total_id]

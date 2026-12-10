@@ -1412,32 +1412,44 @@ async def test_legacy_proxmox_node_and_cluster_utilization(
 
     entry = (await configure(hass, mode=mode))["result"]
     readings = {row.key: row for row in entry.runtime_data.data.items.values()}
-    assert {f"proxmox.node.{key}" for key, _, _ in data} <= readings.keys()
+    raw_keys = {
+        f"proxmox.node.{key}"
+        for key, _, _ in data
+        if mode == "full" or key.startswith(("cpu[", "memused[", "rootused[", "disk["))
+    }
+    assert raw_keys <= readings.keys()
+    if mode == "summary":
+        assert {
+            key for key in readings if key.startswith("proxmox.node.")
+        } == raw_keys
+        assert "zabbix_monitor.proxmox.cluster.netin" not in readings
     assert ("proxmox.qemu.cpu[100]" in readings) == (mode == "full")
 
     aggregate_ids = {}
     expected = {
         "cluster.cpu": 30,
         "cluster.memory": 42.5,
-        "cluster.netin": 1000,
         "memory[pve-a]": 80,
         "memory[pve-b]": 30,
         "root[pve-a]": 40,
         "storage[pve-a,local]": 40,
         "storage[pve-b,local]": 30,
     }
+    if mode == "full":
+        expected["cluster.netin"] = 1000
     for key, value in expected.items():
         reading = readings[f"zabbix_monitor.proxmox.{key}"]
         assert reading.value == value
         sensor_id = entity_id(hass, entry, "sensor", f"item_{reading.id}")
         assert float(hass.states.get(sensor_id).state) == value
         aggregate_ids[key] = sensor_id
-    assert (
-        hass.states.get(aggregate_ids["cluster.netin"]).attributes[
-            "unit_of_measurement"
-        ]
-        == "bit/s"
-    )
+    if mode == "full":
+        assert (
+            hass.states.get(aggregate_ids["cluster.netin"]).attributes[
+                "unit_of_measurement"
+            ]
+            == "bit/s"
+        )
 
     # An omitted reading and then an offline node must not silently shrink the cluster.
     cpu_b = zabbix.items.pop(1)
@@ -1466,7 +1478,7 @@ async def test_legacy_proxmox_node_and_cluster_utilization(
 async def test_proxmox_summary_previews_native_cluster_and_node_readings(
     hass: HomeAssistant, zabbix: FakeZabbix
 ):
-    """Preview native totals and storage readings without importing guests."""
+    """Preview and display only native CPU and used capacity readings."""
     keys = (
         "cluster.cpu.utilization",
         "cluster.memory.utilization",
@@ -1475,27 +1487,88 @@ async def test_proxmox_summary_previews_native_cluster_and_node_readings(
         "node.cpu[node/pve-b]",
         "node.mem.utilization[node/pve-a]",
         "node.storage.utilization[node/pve-a,local]",
-        "node.disk.smart[node/pve-a,/dev/sda]",
         "storage.utilization[shared]",
+    )
+    excluded = (
+        "cluster.nodes",
+        "cluster.nodes.online",
+        "cluster.nodes.offline",
+        "cluster.cpu.count",
+        "cluster.quorum.status",
+        "cluster.memory.total",
+        "cluster.storage.total",
+        "node.cpu.max[node/pve-a]",
+        "node.disk.smart[node/pve-a,/dev/sda]",
+        "node.maxdisk[node/pve-a]",
+        "node.maxmem[node/pve-a]",
+        "node.status[node/pve-a]",
+        "node.uptime[node/pve-a]",
+        "node.qemu.cpu[node/pve-a,100]",
+        "storage.free[shared]",
+        "storage.total[shared]",
     )
     zabbix.items = [
         item(str(item_id), key_=f"proxmox_ve.{key}", name=key)
-        for item_id, key in enumerate(keys, 200)
+        for item_id, key in enumerate(keys + excluded, 200)
     ]
-    zabbix.items.append(item("990", key_="proxmox_ve.node.qemu.cpu[node/pve-a,100]"))
+    capacities = (
+        (
+            "990",
+            "cluster.storage.used",
+            "Cluster storage used",
+            2_500_000_000_000,
+            2.5,
+            "TB",
+        ),
+        ("991", "node.mem[node/pve-a]", "pve-a RAM used", 25_500_000_000, 25.5, "GB"),
+        ("992", "node.disk[node/pve-a]", "pve-a disk used", 12_000_000_000, 12.0, "GB"),
+    )
+    zabbix.items.extend(
+        item(item_id, key_=f"proxmox_ve.{key}", units="B", lastvalue=str(value))
+        for item_id, key, _, value, _, _ in capacities
+    )
 
     flow = hass.config_entries.flow
     result = await flow.async_init(DOMAIN, context={"source": "user"})
     result = await flow.async_configure(result["flow_id"], SETTINGS)
     result = await flow.async_configure(result["flow_id"], {})
     result = await flow.async_configure(result["flow_id"], {"import_mode": "summary"})
-    assert result["description_placeholders"]["numeric"] == str(len(keys))
-    assert "qemu" not in result["description_placeholders"]["devices"]
+    assert result["description_placeholders"]["numeric"] == str(
+        len(keys) + len(capacities)
+    )
+    preview = result["description_placeholders"]["devices"]
+    assert "pve-a RAM used" in preview
+    assert "cluster.nodes" not in preview
     result = await flow.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
-    assert {row.key for row in result["result"].runtime_data.data.items.values()} == {
-        f"proxmox_ve.{key}" for key in keys
+    entry = result["result"]
+    readings = {row.key: row for row in entry.runtime_data.data.items.values()}
+    assert readings.keys() == {
+        f"proxmox_ve.{key}" for key in (*keys, *(row[1] for row in capacities))
     }
+    for item_id, key, name, _, expected, unit in capacities:
+        assert readings[f"proxmox_ve.{key}"].name == name
+        state = hass.states.get(entity_id(hass, entry, "sensor", f"item_{item_id}"))
+        assert float(state.state) == expected
+        assert state.attributes["unit_of_measurement"] == unit
+        assert state.attributes["friendly_name"].endswith(name)
+
+    registry = entity_registry.async_get(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "import_mode": "full"}
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    count_id = entity_id(hass, entry, "sensor", f"item_{200 + len(keys)}")
+    assert registry.async_get(count_id).hidden_by is None
+
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "import_mode": "summary"}
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert (
+        registry.async_get(count_id).hidden_by
+        is entity_registry.RegistryEntryHider.INTEGRATION
+    )
 
 
 async def test_summary_derives_mac_memory_percentage(

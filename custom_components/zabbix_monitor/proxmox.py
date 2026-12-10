@@ -104,9 +104,77 @@ def _resource(key: str) -> tuple[str, str, str, str] | None:
     return None
 
 
-def is_summary_key(key: str) -> bool:
-    """Keep all supported node and storage readings, even on a multi-node host."""
+SUMMARY_LABELS = {
+    "cluster": {
+        "cpu.utilization": "CPU",
+        "memory.used": "RAM used",
+        "memory.utilization": "RAM usage",
+        "storage.used": "storage used",
+        "storage.utilization": "storage usage",
+    },
+    "node": {
+        "cpu": "CPU",
+        "mem": "RAM used",
+        "mem.utilization": "RAM usage",
+        "disk": "disk used",
+        "disk.utilization": "disk usage",
+        "storage.used": "used",
+        "storage.utilization": "usage",
+    },
+    "storage": {"used": "used", "utilization": "usage"},
+    "legacy": {
+        "cpu": "CPU",
+        "memused": "RAM used",
+        "rootused": "disk used",
+        "disk": "used",
+    },
+    "derived": {
+        "cluster.cpu": "CPU",
+        "cluster.memory": "RAM usage",
+        "memory": "RAM usage",
+        "root": "disk usage",
+        "storage": "usage",
+    },
+}
+
+
+def is_proxmox_reading(key: str) -> bool:
+    """Recognize measurements from either template for sensor metadata."""
     return key.startswith(DERIVED_PREFIX) or _resource(key) is not None
+
+
+def summary_name(key: str) -> str | None:
+    """Label CPU and used capacity readings selected for Summary."""
+    if key.startswith(DERIVED_PREFIX):
+        if (match := KEY.fullmatch(key.removeprefix(DERIVED_PREFIX))) is None:
+            return None
+        metric, first, second = match.groups()
+        family, node, pool = "derived", first or "", second or ""
+    elif (resource := _resource(key)) is not None:
+        family, metric, node, pool = resource
+    else:
+        return None
+
+    label = SUMMARY_LABELS.get(family, {}).get(metric)
+    if label is None:
+        return None
+    if family == "cluster" or metric.startswith("cluster."):
+        return f"Cluster {label}"
+    if family == "storage":
+        return f"{node} storage {label}"
+    node = node.removeprefix("node/")
+    return f"{node}/{pool} {label}" if pool else f"{node} {label}"
+
+
+def is_summary_input(key: str) -> bool:
+    """Keep legacy capacity and online checks available to usage calculations."""
+    resource = _resource(key)
+    return resource is not None and resource[:2] in {
+        ("legacy", "online"),
+        ("legacy", "memtotal"),
+        ("legacy", "roottotal"),
+        ("legacy", "maxdisk"),
+    }
 
 
 def _value(item: Item | None, unit: str | None) -> float | int | None:

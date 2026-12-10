@@ -12,7 +12,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.components.sensor.const import DEVICE_CLASS_STATE_CLASSES
 from homeassistant.const import PERCENTAGE, UnitOfTime
 
-from .proxmox import is_summary_key
+from .proxmox import is_proxmox_reading
 
 UPTIME_KEYS = {"system.uptime", "proxmox.node.uptime", "proxmox_ve.node.uptime"}
 
@@ -219,7 +219,7 @@ def sensor_metadata(
             device_class == SensorDeviceClass.DATA_SIZE
             and key.startswith(DATA_SIZE_MEASUREMENTS)
         )
-        or (unit in {PERCENTAGE, "B"} and is_summary_key(key))
+        or (unit in {PERCENTAGE, "B"} and is_proxmox_reading(key))
     ):
         state_class = SensorStateClass.MEASUREMENT
     else:

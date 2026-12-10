@@ -52,9 +52,9 @@ For an existing installation, go to **Configure** and select **Summary**. Before
 
 ### Proxmox clusters
 
-Select the host that runs Zabbix's [Proxmox VE by HTTP template](https://www.zabbix.com/integrations/proxmox) and choose **Summary**. The Proxmox device shows CPU, RAM, root filesystem, and storage pool readings for each discovered node, along with uptime and node status. Network receive and transmit rates, swap, and physical disk SMART status appear when the template provides them.
+Select the host that runs Zabbix's [Proxmox VE by HTTP template](https://www.zabbix.com/integrations/proxmox) and choose **Summary**. The device shows CPU usage plus RAM and disk usage for each node, with cluster and storage pool usage where available. Used capacity displays in GB, or TB for cluster storage. Use **Choose entities for a device** to add readings such as uptime, node counts, quorum, or SMART status.
 
-**Summary** and **Full import** both show available cluster utilization sensors. With the older template, Home Assistant calculates cluster CPU as the average of the reported node percentages and RAM utilization as total used RAM divided by total capacity. Cluster network rates add the reported node rates, including traffic between nodes. Derived values require readings from all visible nodes and are unavailable when required readings are missing or a visible node reports offline. Home Assistant derives storage utilization per pool for the older template because the same shared pool can appear on more than one node. Cluster storage totals appear when Zabbix supplies them.
+With the older template, the integration calculates cluster CPU as the average of the reported node percentages and cluster RAM usage as total used RAM divided by total capacity. Derived cluster values require readings from all visible nodes and are unavailable when required readings are missing or a visible node reports offline. The older template tracks storage separately for each node and pool, since shared pools can appear on more than one node.
 
 ## Monitor CPU usage on macOS
 

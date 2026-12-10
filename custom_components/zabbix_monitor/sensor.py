@@ -31,7 +31,7 @@ from .metadata import (
     item_icon,
     sensor_metadata,
 )
-from .proxmox import DERIVED_PREFIX
+from .proxmox import DERIVED_PREFIX, summary_name
 from .service_levels import ServiceLevel
 
 FULL_VALUE = "zabbix_full_value"
@@ -87,6 +87,12 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         host = entry.runtime_data.data.hosts[item.host_id]
         super().__init__(entry, host, "item", item.id, item.name)
         self._item_id = item.id
+        selection = self.coordinator.selection
+        self._proxmox_summary = (
+            selection is not None
+            and selection.include_summary
+            and summary_name(item.key) is not None
+        )
         self._attr_icon = item_icon(item.key)
 
     @property
@@ -121,16 +127,27 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
 
     @property
     def suggested_display_precision(self) -> int | None:
-        """Use whole percentages and two decimal places for uptime."""
-        if self.device_class == SensorDeviceClass.DURATION:
+        """Use whole percentages and two decimals for uptime and Proxmox capacity."""
+        if self.device_class == SensorDeviceClass.DURATION or (
+            self._proxmox_summary
+            and self.native_unit_of_measurement == UnitOfInformation.BYTES
+        ):
             return 2
         return 0 if self.native_unit_of_measurement == PERCENTAGE else None
 
     @property
     def suggested_unit_of_measurement(self) -> str | None:
-        """Show uptime in days and byte-based filesystem readings in gigabytes."""
+        """Choose practical display units for time and capacity."""
         if self.device_class == SensorDeviceClass.DURATION:
             return UnitOfTime.DAYS
+        if (
+            self._proxmox_summary
+            and (item := self._item) is not None
+            and self.native_unit_of_measurement == UnitOfInformation.BYTES
+        ):
+            if item.key == "proxmox_ve.cluster.storage.used":
+                return UnitOfInformation.TERABYTES
+            return UnitOfInformation.GIGABYTES
         if (
             (item := self._item) is not None
             and item.key.partition("[")[0] in FILESYSTEM_SPACE_KEYS

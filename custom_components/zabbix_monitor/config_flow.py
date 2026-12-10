@@ -252,11 +252,14 @@ class ImportSteps:
             return self._finish_import()
 
         selection = EntitySelection.from_options(self._import_options())
-        candidate = selection.project(self._preview) if selection else self._preview
-        items, triggers = candidate.items, candidate.triggers
+        candidate = self._preview
         if self._mode != MODE_MANUAL:
-            items = items | derived_items(items)
-            candidate = replace(candidate, items=items)
+            candidate = replace(
+                candidate, items=candidate.items | derived_items(candidate.items)
+            )
+        if selection:
+            candidate = selection.project(candidate)
+        items, triggers = candidate.items, candidate.triggers
         numeric = sum(item.value_type in {"0", "3"} for item in items.values())
         sensors = defaultdict(list)
         for item in items.values():
