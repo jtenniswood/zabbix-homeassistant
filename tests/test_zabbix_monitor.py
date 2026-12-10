@@ -207,6 +207,18 @@ class FakeZabbix:
             | ({"hosts": row["hosts"]} if "selectHosts" in params else {})
             | (
                 {
+                    "items": [
+                        {key: reading[key] for key in params["selectItems"]}
+                        for reading in self.items
+                        if reading["itemid"]
+                        in self.trigger_items.get(row["triggerid"], ())
+                    ]
+                }
+                if "selectItems" in params
+                else {}
+            )
+            | (
+                {
                     "tags": [
                         {"tag": tag, "value": value}
                         for tag, value in row.get("tags", {}).items()
@@ -744,6 +756,52 @@ async def test_resource_percentage_names(hass: HomeAssistant, zabbix: FakeZabbix
         assert registry.async_get(sensor).original_name == label
         assert float(hass.states.get(sensor).state) == float(value)
     assert registry.async_get(sensors[1]).name == "Root storage"
+
+
+async def test_resource_icons(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Show resource icons and let Home Assistant signal active problems."""
+    keys_and_icons = {
+        "system.cpu.util": "mdi:cpu-64-bit",
+        "vfs.fs.dependent.size[/,pused]": "mdi:harddisk",
+        "vm.memory.size[pavailable]": "mdi:memory",
+        "system.uptime": "mdi:timer-outline",
+        "custom.reading": None,
+    }
+    zabbix.items = [
+        item(str(i), key_=key) for i, key in enumerate(keys_and_icons, 200)
+    ]
+    zabbix.triggers = [
+        {**zabbix.triggers[0], "triggerid": str(i), "value": "0"}
+        for i in range(300, 305)
+    ]
+    zabbix.trigger_items = {
+        "300": {"200"},
+        "301": {"201"},
+        "302": {"202"},
+        "303": {"203"},
+        "304": {"200", "201"},
+    }
+    entry = (await configure(hass))["result"]
+    trigger_ids = [
+        entity_id(hass, entry, "binary_sensor", f"trigger_{i}") for i in range(300, 305)
+    ]
+    for i, icon in enumerate(keys_and_icons.values(), 200):
+        reading_id = entity_id(hass, entry, "sensor", f"item_{i}")
+        assert hass.states.get(reading_id).attributes.get("icon") == icon
+        assert hass.states.get(trigger_ids[i - 200]).attributes.get("icon") == icon
+
+    zabbix.triggers[0]["value"] = "1"
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    problem = hass.states.get(trigger_ids[0])
+    assert problem.state == STATE_ON
+    assert problem.attributes["device_class"] == "problem"
+    assert "icon" not in problem.attributes
+
+    registry = entity_registry.async_get(hass)
+    registry.async_update_entity(trigger_ids[0], icon="mdi:star")
+    await hass.async_block_till_done()
+    assert hass.states.get(trigger_ids[0]).attributes["icon"] == "mdi:star"
 
 
 async def test_percentage_display_precision(hass: HomeAssistant, zabbix: FakeZabbix):

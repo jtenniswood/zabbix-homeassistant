@@ -56,6 +56,8 @@ Filesystem space readings reported in bytes default to GB. You can choose TB or 
 
 Common resource percentages use labels such as **CPU usage**, **Disk usage (/)**, and **Memory available**. Percentage sensors display whole numbers by default. Home Assistant keeps the full reading for history and automations, and you can choose a different display precision in the entity settings.
 
+CPU, disk, memory, and uptime readings have resource icons. Healthy triggers for a single known resource use the same icon, and active problems use the Home Assistant problem icon.
+
 Zabbix value maps add a `zabbix_display_value` attribute. For example, a UPS status of `1` might have the display value **On battery**. Use the original sensor value or the display attribute in automations.
 
 ## Check reading freshness

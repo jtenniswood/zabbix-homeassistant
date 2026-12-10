@@ -24,7 +24,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .api import Host, Item
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
-from .metadata import SensorMetadata, sensor_metadata
+from .metadata import SensorMetadata, item_icon, sensor_metadata
 from .service_levels import ServiceLevel
 
 FULL_VALUE = "zabbix_full_value"
@@ -80,6 +80,7 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         host = entry.runtime_data.data.hosts[item.host_id]
         super().__init__(entry, host, "item", item.id, item.name)
         self._item_id = item.id
+        self._attr_icon = item_icon(item.key)
 
     @property
     def _item(self) -> Item | None:

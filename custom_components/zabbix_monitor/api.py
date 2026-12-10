@@ -151,6 +151,7 @@ class Trigger:
     name: str
     severity: int
     is_problem: bool | None
+    item_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -418,6 +419,7 @@ class ZabbixClient:
             "output": ["triggerid", "description", "state", "priority", "value"],
             "monitored": True,
             "selectHosts": ["hostid"],
+            "selectItems": ["key_"],
             **scope.host_filters,
         }
         if scope.tag_name:
@@ -448,6 +450,9 @@ class ZabbixClient:
                     is_problem=str(row["value"]) == "1"
                     if str(row["state"]) == "0"
                     else None,
+                    item_keys=tuple(
+                        item.get("key_", "") for item in row.get("items", ())
+                    ),
                 )
                 triggers[trigger.id] = trigger
         except (KeyError, TypeError, ValueError) as err:

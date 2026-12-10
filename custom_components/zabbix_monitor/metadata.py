@@ -1,4 +1,4 @@
-"""Map supported Zabbix units and value maps to Home Assistant metadata."""
+"""Map Zabbix readings to Home Assistant display and measurement metadata."""
 
 from __future__ import annotations
 
@@ -43,6 +43,11 @@ RESOURCE_PERCENTAGE_NAMES = {
     "vm.memory.size[pavailable]": "Memory available",
 }
 FILESYSTEM_PERCENTAGE_NAMES = {"pused": "Disk usage", "pfree": "Disk available"}
+RESOURCE_ICONS = (
+    (("system.cpu.",), "mdi:cpu-64-bit"),
+    (("vfs.fs.", "vfs.dev."), "mdi:harddisk"),
+    (("vm.memory.",), "mdi:memory"),
+)
 NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[KMGTsmhdw]?"
 RANGE = re.compile(rf"^({NUMBER})(?:\s*-\s*({NUMBER}))?$")
 SUFFIXES = {
@@ -74,6 +79,16 @@ def sensor_name(name: str, key: str, unit: str | None) -> str:
         ):
             return f"{label} ({mount})"
     return name
+
+
+def item_icon(key: str) -> str | None:
+    """Identify common resources by their Zabbix item keys."""
+    if key.partition("[")[0] == "system.uptime":
+        return "mdi:timer-outline"
+    return next(
+        (icon for prefixes, icon in RESOURCE_ICONS if key.startswith(prefixes)),
+        None,
+    )
 
 
 @dataclass(frozen=True)
