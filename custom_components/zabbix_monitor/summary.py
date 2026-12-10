@@ -41,7 +41,7 @@ def import_entity_keys(snapshot: Snapshot, age_limits: Mapping[str, float]) -> s
 
 # One automatic reading per kind. The order matters when a host has many kinds.
 KEY_READINGS = (
-    ("availability", ("vmware.hv.status", "icmpping", "zabbix[host,agent,available]")),
+    ("availability", ("vmware.hv.status", "icmpping")),
     (
         "battery_charge",
         ("ups.battery.charge", "upsadvbatterycapacity", "battery.capacity"),
@@ -155,6 +155,8 @@ class EntitySelection:
         candidates = defaultdict(list)
         selected = set()
         for item in items.values():
+            if item.key.casefold() == "zabbix[host,agent,available]":
+                continue
             if is_summary_key(item.key):
                 selected.add(item.id)
                 continue
