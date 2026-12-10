@@ -1231,6 +1231,39 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     assert hass.states.get(router_health).state == STATE_UNKNOWN
 
 
+async def test_summary_excludes_zabbix_agent_availability(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Hide previously imported agent availability unless explicitly selected."""
+    zabbix.hosts.append({"hostid": "900", "name": "Router"})
+    zabbix.items = [
+        item("200", key_="zabbix[host,agent,available]"),
+        item("201", hostid="900", key_="zabbix[host,agent,available]")
+        | {"tags": {"ha_summary": "yes"}},
+        item("202", hostid="900", key_="icmpping"),
+    ]
+    entry = (await configure(hass))["result"]
+    registry = entity_registry.async_get(hass)
+    agent_sensors = [
+        entity_id(hass, entry, "sensor", f"item_{item_id}")
+        for item_id in ("200", "201")
+    ]
+    assert all(hass.states.get(sensor_id) is not None for sensor_id in agent_sensors)
+
+    await load_saved_options(hass, entry, import_mode="summary")
+
+    assert set(entry.runtime_data.data.items) == {"202"}
+    for sensor_id in agent_sensors:
+        assert registry.async_get(sensor_id).hidden_by is (
+            entity_registry.RegistryEntryHider.INTEGRATION
+        )
+
+    await load_saved_options(hass, entry, summary_extras={"100": ["item_200"]})
+
+    assert set(entry.runtime_data.data.items) == {"200", "202"}
+    assert registry.async_get(agent_sensors[0]).hidden_by is None
+
+
 @pytest.mark.parametrize(
     ("expected_keys", "other_keys"),
     [
