@@ -20,6 +20,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry, entity_registry
 
 from custom_components.zabbix_monitor.const import DOMAIN
+from custom_components.zabbix_monitor.metadata import SensorMetadata
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -206,6 +207,18 @@ class FakeZabbix:
         return [
             {key: row[key] for key in params["output"] if key in row}
             | ({"hosts": row["hosts"]} if "selectHosts" in params else {})
+            | (
+                {
+                    "items": [
+                        {key: reading[key] for key in params["selectItems"]}
+                        for reading in self.items
+                        if reading["itemid"]
+                        in self.trigger_items.get(row["triggerid"], ())
+                    ]
+                }
+                if "selectItems" in params
+                else {}
+            )
             | (
                 {
                     "tags": [
@@ -676,7 +689,7 @@ async def test_filesystem_defaults_to_gigabytes(
     for item_id, unit, value in (
         ("200", "GB", 163.97205504),
         ("201", "GB", 0.5),
-        ("202", "%", 12.5),
+        ("202", "%", 87.5),
         ("203", "TB", 2),
     ):
         state = hass.states.get(entity_id(hass, entry, "sensor", f"item_{item_id}"))
@@ -692,6 +705,188 @@ async def test_filesystem_defaults_to_gigabytes(
     state = hass.states.get(used)
     assert state.attributes["unit_of_measurement"] == "TB"
     assert float(state.state) == pytest.approx(0.16397205504)
+
+
+async def test_resource_percentage_names(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Update default labels and show the percentage of disk space free."""
+    readings = [
+        ("system.cpu.util", "CPU utilisation", "CPU usage", "4"),
+        (
+            "vfs.fs.dependent.size[/,pused]",
+            "Disk / utilisation",
+            "Free disk space (/)",
+            "13",
+        ),
+        ("vm.memory.size[pavailable]", "Available memory in %", "Memory available", "75"),
+        ("vm.memory.util", "Memory utilization", "Memory usage", "25"),
+        (
+            'vfs.fs.size["/data,backup",pfree]',
+            "Free space",
+            "Free disk space (/data,backup)",
+            "67",
+        ),
+        ("system.cpu.util[,idle]", "CPU idle time", "CPU idle time", "96"),
+        ("vfs.fs.dependent.inode[/,pfree]", "Free inodes", "Free inodes", "90"),
+    ]
+    zabbix.items = [
+        item(str(i), key_=key, name=name, lastvalue=value)
+        for i, (key, name, _, value) in enumerate(readings, 200)
+    ]
+
+    with patch(
+        "custom_components.zabbix_monitor.api.sensor_name",
+        side_effect=lambda name, key, unit: name,
+    ):
+        entry = (await configure(hass))["result"]
+    sensors = [
+        entity_id(hass, entry, "sensor", f"item_{i}")
+        for i in range(200, 200 + len(readings))
+    ]
+    registry = entity_registry.async_get(hass)
+    registry.async_update_entity(sensors[1], name="Root storage")
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    for sensor, (_, _, label, value) in zip(sensors, readings, strict=True):
+        assert registry.async_get(sensor).original_name == label
+        state = hass.states.get(sensor)
+        if label == "Free disk space (/)":
+            assert state.attributes["unit_of_measurement"] == "%"
+            assert state.attributes["zabbix_disk_used_percent"] == 13
+            assert async_rounded_state(hass, sensor, state) == "87"
+        else:
+            assert float(state.state) == float(value)
+            assert "zabbix_disk_used_percent" not in state.attributes
+    assert registry.async_get(sensors[1]).name == "Root storage"
+
+
+async def test_trigger_labels(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Apply sentence case to existing labels and preserve user overrides."""
+    zabbix.hosts[0]["host"] = "hermes"
+    labels = [
+        ("hermes: CPU Utilisation Over 90%", "CPU utilisation over 90%"),
+        ("Office NAS: memory Available under 10%", "Memory available under 10%"),
+        (
+            "{HOST.NAME1}: Root Disk /Data Utilisation Over 90%",
+            "Root disk /Data utilisation over 90%",
+        ),
+        ("Linux: PostgreSQL Connection Lost", "Linux: PostgreSQL connection lost"),
+        ("Disk C: Space Low", "Disk C: space low"),
+    ]
+    zabbix.triggers = [
+        {**zabbix.triggers[0], "triggerid": str(i), "description": description}
+        for i, (description, _) in enumerate(labels, 300)
+    ]
+    with patch(
+        "custom_components.zabbix_monitor.api.trigger_name",
+        side_effect=lambda description, host_names: description,
+    ):
+        entry = (await configure(hass))["result"]
+    ids = [
+        entity_id(hass, entry, "binary_sensor", f"trigger_{i}")
+        for i in range(300, 300 + len(labels))
+    ]
+    registry = entity_registry.async_get(hass)
+    registry.async_update_entity(ids[1], name="My memory warning")
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    for entity, (_, expected) in zip(ids, labels, strict=True):
+        assert registry.async_get(entity).original_name == expected
+        assert hass.states.get(entity).state == STATE_ON
+    assert registry.async_get(ids[1]).name == "My memory warning"
+
+
+async def test_resource_icons(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Show resource icons and let Home Assistant signal active problems."""
+    keys_and_icons = {
+        "system.cpu.util": "mdi:cpu-64-bit",
+        "vfs.fs.dependent.size[/,pused]": "mdi:harddisk",
+        "vm.memory.size[pavailable]": "mdi:memory",
+        "system.uptime": "mdi:timer-outline",
+        "custom.reading": None,
+    }
+    zabbix.items = [
+        item(str(i), key_=key) for i, key in enumerate(keys_and_icons, 200)
+    ]
+    zabbix.triggers = [
+        {**zabbix.triggers[0], "triggerid": str(i), "value": "0"}
+        for i in range(300, 305)
+    ]
+    zabbix.trigger_items = {
+        "300": {"200"},
+        "301": {"201"},
+        "302": {"202"},
+        "303": {"203"},
+        "304": {"200", "201"},
+    }
+    entry = (await configure(hass))["result"]
+    trigger_ids = [
+        entity_id(hass, entry, "binary_sensor", f"trigger_{i}") for i in range(300, 305)
+    ]
+    for i, icon in enumerate(keys_and_icons.values(), 200):
+        reading_id = entity_id(hass, entry, "sensor", f"item_{i}")
+        assert hass.states.get(reading_id).attributes.get("icon") == icon
+        assert hass.states.get(trigger_ids[i - 200]).attributes.get("icon") == icon
+
+    zabbix.triggers[0]["value"] = "1"
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    problem = hass.states.get(trigger_ids[0])
+    assert problem.state == STATE_ON
+    assert problem.attributes["device_class"] == "problem"
+    assert "icon" not in problem.attributes
+
+    registry = entity_registry.async_get(hass)
+    registry.async_update_entity(trigger_ids[0], icon="mdi:star")
+    await hass.async_block_till_done()
+    assert hass.states.get(trigger_ids[0]).attributes["icon"] == "mdi:star"
+
+
+async def test_uptime_defaults_to_days(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Update existing uptime sensors and let users select another duration unit."""
+    zabbix.items = [
+        item(
+            "200",
+            name="Uptime",
+            key_="system.uptime",
+            units="uptime",
+            lastvalue="911252",
+        ),
+        item("201", key_="system.uptime[sysUpTime.0]", units="s", lastvalue="86400"),
+        item("202", key_="custom.uptime", units="uptime", lastvalue="43200"),
+        item("203", key_="icmppingsec", units="s", lastvalue="0.5"),
+    ]
+    with patch(
+        "custom_components.zabbix_monitor.sensor.sensor_metadata",
+        side_effect=lambda unit, key, tags, numeric: SensorMetadata(unit),
+    ):
+        entry = (await configure(hass))["result"]
+    uptime = entity_id(hass, entry, "sensor", "item_200")
+    assert hass.states.get(uptime).attributes["unit_of_measurement"] == "uptime"
+    assert float(hass.states.get(uptime).state) == 911252
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    for item_id, formatted in (("200", "10.55"), ("201", "1.00"), ("202", "0.50")):
+        sensor_id = entity_id(hass, entry, "sensor", f"item_{item_id}")
+        state = hass.states.get(sensor_id)
+        assert state.attributes["device_class"] == "duration"
+        assert state.attributes["unit_of_measurement"] == "d"
+        assert async_rounded_state(hass, sensor_id, state) == formatted
+    assert entity_id(hass, entry, "sensor", "item_200") == uptime
+    latency = entity_id(hass, entry, "sensor", "item_203")
+    assert hass.states.get(latency).attributes["unit_of_measurement"] == "s"
+
+    entity_registry.async_get(hass).async_update_entity_options(
+        uptime, "sensor", {"unit_of_measurement": "h"}
+    )
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get(uptime)
+    assert state.attributes["unit_of_measurement"] == "h"
+    assert float(state.state) == pytest.approx(911252 / 3600)
 
 
 async def test_percentage_display_precision(hass: HomeAssistant, zabbix: FakeZabbix):
@@ -1391,6 +1586,8 @@ async def test_import_removals_wait_for_successful_reload(
     alarm = entity_id(hass, entry, "binary_sensor", "trigger_300")
     poll = entity_id(hass, entry, "sensor", "diagnostic_last_poll")
     registry = entity_registry.async_get(hass)
+    devices = device_registry.async_get(hass)
+    host_device_id = registry.async_get(reading).device_id
     options = hass.config_entries.options
     result = await options.async_init(entry.entry_id)
     await options.async_configure(result["flow_id"], {})
@@ -1408,6 +1605,7 @@ async def test_import_removals_wait_for_successful_reload(
     assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
     assert registry.async_get(reading) is not None
     assert registry.async_get(alarm) is not None
+    assert devices.async_get(host_device_id) is not None
 
     zabbix.offline = False
     assert await hass.config_entries.async_reload(entry.entry_id)
@@ -1415,8 +1613,46 @@ async def test_import_removals_wait_for_successful_reload(
     assert registry.async_get(reading) is None
     assert registry.async_get(alarm) is None
     assert registry.async_get(poll) is not None
+    assert devices.async_get(host_device_id) is None
     assert hass.states.get(reading) is None
     assert hass.states.get(alarm) is None
+
+
+async def test_deselecting_host_group_removes_device(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Apply a narrower group selection to previously imported devices."""
+    zabbix.hosts.append({"hostid": "900", "name": "Router"})
+    zabbix.items.append(item("900", hostid="900"))
+    entry = (await configure(hass))["result"]
+    entities = entity_registry.async_get(hass)
+    devices = device_registry.async_get(hass)
+    nas = entity_id(hass, entry, "sensor", "item_200")
+    router = entity_id(hass, entry, "sensor", "item_900")
+    alarm = entity_id(hass, entry, "binary_sensor", "trigger_300")
+    nas_device_id = entities.async_get(nas).device_id
+    router_device_id = entities.async_get(router).device_id
+    poll = entity_id(hass, entry, "sensor", "diagnostic_last_poll")
+    poll_device_id = entities.async_get(poll).device_id
+
+    zabbix.denied_method = "trigger.get"
+    flow = hass.config_entries.options
+    result = await flow.async_init(entry.entry_id)
+    fid = result["flow_id"]
+    machines = await flow.async_configure(fid, {"host_groups": ["4"]})
+    assert machines["data_schema"]({})["host_ids"] == ["900"]
+    preview = await flow.async_configure(fid, {"import_mode": "summary"})
+    assert preview["step_id"] == "preview"
+    assert alarm in preview["description_placeholders"]["removed_entities"]
+    assert devices.async_get(nas_device_id) is not None
+
+    await flow.async_configure(fid, {"preview_action": "apply"})
+    await hass.async_block_till_done()
+    assert devices.async_get(nas_device_id) is None
+    assert entities.async_get(nas) is None
+    assert entities.async_get(alarm) is None
+    assert devices.async_get(router_device_id) is not None
+    assert devices.async_get(poll_device_id) is not None
 
 
 async def test_empty_manual_import(hass: HomeAssistant, zabbix: FakeZabbix):

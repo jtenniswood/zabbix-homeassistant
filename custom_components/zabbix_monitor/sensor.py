@@ -24,11 +24,17 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .api import Host, Item
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
-from .metadata import SensorMetadata, sensor_metadata
+from .metadata import (
+    SensorMetadata,
+    filesystem_percentage,
+    item_icon,
+    sensor_metadata,
+)
 from .service_levels import ServiceLevel
 
 FULL_VALUE = "zabbix_full_value"
 LAST_MEASURED = "zabbix_last_measured"
+DISK_USED_PERCENT = "zabbix_disk_used_percent"
 FILESYSTEM_SIZE_KEYS = ("vfs.fs.size[", "vfs.fs.dependent.size[")
 
 
@@ -80,6 +86,9 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         host = entry.runtime_data.data.hosts[item.host_id]
         super().__init__(entry, host, "item", item.id, item.name)
         self._item_id = item.id
+        self._attr_icon = item_icon(item.key)
+        filesystem = filesystem_percentage(item.key, item.unit)
+        self._reports_used_disk = filesystem is not None and filesystem[1] == "pused"
 
     @property
     def _item(self) -> Item | None:
@@ -94,6 +103,8 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
     def native_value(self) -> float | int | str | None:
         """Expose readings as numbers or Home Assistant-sized text."""
         value = self._item.value if self._item else None
+        if self._reports_used_disk and isinstance(value, (int, float)):
+            return 100 - value
         if isinstance(value, str) and len(value) > MAX_LENGTH_STATE_STATE:
             return f"{value[: MAX_LENGTH_STATE_STATE - 1]}…"
         return value
@@ -113,12 +124,16 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
 
     @property
     def suggested_display_precision(self) -> int | None:
-        """Display percentages as whole numbers by default."""
+        """Use whole percentages and two decimal places for uptime."""
+        if self.device_class == SensorDeviceClass.DURATION:
+            return 2
         return 0 if self.native_unit_of_measurement == PERCENTAGE else None
 
     @property
     def suggested_unit_of_measurement(self) -> str | None:
-        """Default byte-based filesystem readings to gigabytes."""
+        """Show uptime in days and byte-based filesystem readings in gigabytes."""
+        if self.device_class == SensorDeviceClass.DURATION:
+            return UnitOfTime.DAYS
         if (
             (item := self._item) is not None
             and item.key.startswith(FILESYSTEM_SIZE_KEYS)
@@ -128,7 +143,7 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         return None
 
     async def async_added_to_hass(self) -> None:
-        """Apply the default unit to previously registered filesystem sensors."""
+        """Apply the suggested unit to previously registered sensors."""
         await super().async_added_to_hass()
         registered = self.registry_entry
         if registered is None or self.suggested_unit_of_measurement is None:
@@ -156,11 +171,13 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         return self._metadata.state_class
 
     @property
-    def extra_state_attributes(self) -> dict[str, str]:
+    def extra_state_attributes(self) -> dict[str, str | int | float]:
         """Keep full long values accessible without adding them to Recorder."""
         if (item := self._item) is None:
             return {}
-        attributes = {"zabbix_key": item.key}
+        attributes: dict[str, str | int | float] = {"zabbix_key": item.key}
+        if self._reports_used_disk and isinstance(item.value, (int, float)):
+            attributes[DISK_USED_PERCENT] = item.value
         if item.display_value is not None:
             attributes["zabbix_display_value"] = item.display_value
         if item.last_measured is not None:

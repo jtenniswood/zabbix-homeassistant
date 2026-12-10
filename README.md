@@ -40,7 +40,7 @@ Each merge to `main` publishes a numbered release with the install ZIP and relea
 
 ## Manage individual entities
 
-In **Settings → Devices & services → Zabbix Monitor → Configure**, choose your groups and machines, then select **Choose manually** to edit the sensor checklist for each machine. The preview lists the existing entities that Home Assistant will remove from the entity registry when you apply the new selection and the integration reloads successfully. Each Zabbix connection still has a **Last successful connection** sensor.
+In **Settings → Devices & services → Zabbix Monitor → Configure**, choose your groups and machines, then select **Choose manually** to edit the sensor checklist for each machine. The preview lists the existing entities that Home Assistant will remove from the entity registry when you apply the new selection and the integration reloads successfully. Devices outside the new machine selection are also removed. Each Zabbix connection still has a **Last successful connection** sensor.
 
 ## Use a smaller device summary
 
@@ -56,7 +56,13 @@ Recognized temperature, power, data-rate, and disk or memory size readings use H
 
 Filesystem space readings reported in bytes default to GB. You can choose TB or another supported unit in Home Assistant's entity settings.
 
-Percentage sensors display whole numbers by default. Home Assistant keeps the full reading for history and automations, and you can choose a different display precision in the entity settings.
+Common resource percentages use labels such as **CPU usage**, **Free disk space (/)**, and **Memory available**. Percentage sensors display whole numbers by default. Home Assistant keeps the full reading for history and automations, and you can choose a different display precision in the entity settings.
+
+Filesystem percentages show free disk space. When Zabbix reports used space, Home Assistant shows the percentage remaining and exposes the original reading as `zabbix_disk_used_percent`. Automations that track used space can use this attribute.
+
+Uptime defaults to days with two decimal places (for example, **10.55 d**). You can choose another duration unit in Home Assistant’s entity settings. If an automation used a numeric uptime threshold in seconds, select seconds for that entity or convert the threshold to days.
+
+Trigger labels use sentence case and omit a leading host name on the host’s device. CPU, disk, memory, and uptime readings have resource icons. Healthy triggers for a single known resource use the same icon, and active problems use the Home Assistant problem icon.
 
 Zabbix value maps add a `zabbix_display_value` attribute. For example, a UPS status of `1` might have the display value **On battery**. Use the original sensor value or the display attribute in automations.
 

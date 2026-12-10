@@ -11,7 +11,7 @@ from homeassistant.helpers.storage import Store
 from .api import Host, ImportScope
 from .const import DOMAIN
 from .coordinator import ZabbixConfigEntry, ZabbixCoordinator
-from .entity import async_remove_excluded_entities, async_watch_import_visibility
+from .entity import async_remove_excluded_imports, async_watch_import_visibility
 
 PLATFORMS = (Platform.SENSOR, Platform.BINARY_SENSOR, Platform.EVENT)
 
@@ -24,7 +24,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> bo
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     if entry.options is options:
-        async_remove_excluded_entities(entry)
+        async_remove_excluded_imports(entry)
     coordinator.events_ready = True
     async_watch_import_visibility(entry)
 

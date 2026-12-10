@@ -40,8 +40,9 @@ from .api import (
     ZabbixVersionError,
     normalize_url,
 )
-from .const import DOMAIN
+from .const import CONF_PENDING_DEVICE_REMOVALS, DOMAIN
 from .coordinator import make_client
+from .entity import async_excluded_host_devices
 from .summary import (
     CONF_IMPORT_MODE,
     CONF_MANUAL_ENTITIES,
@@ -505,9 +506,10 @@ class ZabbixConfigFlow(ImportSteps, ConfigFlow, domain=DOMAIN):
 
 
 class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
-    """Replace import filters and remove entities excluded by the preview."""
+    """Replace import filters and remove devices and entities excluded by the preview."""
 
     _pending_removals: list[str]
+    _pending_devices: set[str]
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -535,11 +537,22 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
         options.pop(CONF_PENDING_ENTITY_REMOVALS, None)
         if self._pending_removals:
             options[CONF_PENDING_ENTITY_REMOVALS] = self._pending_removals
+        options.pop(CONF_PENDING_DEVICE_REMOVALS, None)
+        if self._pending_devices:
+            options[CONF_PENDING_DEVICE_REMOVALS] = sorted(self._pending_devices)
         return self.async_create_entry(data={**options, **self._import_options()})
 
     def _removed_entity_ids(self, candidate: Snapshot) -> list[str]:
         """List exclusions in the preview and remember their stable registry IDs."""
         entry = self.config_entry
+        self._pending_devices = set()
+        if self._scope.host_ids is not None or set(self._scope.group_ids) != set(
+            entry.options.get("host_groups", ())
+        ):
+            retained = candidate.hosts.keys() | set(self._scope.host_ids or ())
+            self._pending_devices = async_excluded_host_devices(
+                self.hass, entry, retained
+            )
         future = import_entity_keys(candidate, self._age_limits)
         prefix = f"{entry.entry_id}_"
         registry = entity_registry.async_get(self.hass)
@@ -553,7 +566,11 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
             if (
                 key.startswith(HOST_ENTITY_PREFIXES)
                 and key not in future
-                and (candidate.triggers_available or not key.startswith("trigger_"))
+                and (
+                    candidate.triggers_available
+                    or not key.startswith("trigger_")
+                    or entity.device_id in self._pending_devices
+                )
             ):
                 removed[entity.unique_id] = entity.entity_id
         self._pending_removals = sorted(removed)

@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 from .api import Host, Item, Trigger
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
+from .metadata import item_icon
 
 
 async def async_setup_entry(
@@ -77,6 +78,14 @@ class ZabbixTriggerSensor(ZabbixEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         """Return the problem state, or unknown if evaluation failed."""
         return self._trigger.is_problem if self._trigger else None
+
+    @property
+    def icon(self) -> str | None:
+        """Show the resource when healthy and the default icon otherwise."""
+        if (trigger := self._trigger) is None or trigger.is_problem is not False:
+            return None
+        icons = {item_icon(key) for key in trigger.item_keys}
+        return icons.pop() if len(icons) == 1 else None
 
     @property
     def extra_state_attributes(self) -> dict[str, int | tuple[str, ...]]:
