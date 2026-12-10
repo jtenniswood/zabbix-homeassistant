@@ -12,6 +12,8 @@ if TYPE_CHECKING:
 
 CONF_IMPORT_MODE = "import_mode"
 CONF_SUMMARY_EXTRAS = "summary_extras"
+CONF_MANUAL_ENTITIES = "manual_entities"
+MODE_MANUAL = "manual"
 MODE_FULL = "full"
 MODE_SUMMARY = "summary"
 MAX_KEY_READINGS = 4
@@ -75,19 +77,25 @@ def _preference(item: Item) -> tuple[int, str, int] | None:
 
 
 @dataclass(frozen=True)
-class SummarySelection:
-    """User-selected additions to the automatic per-host summary."""
+class EntitySelection:
+    """Per-host choices, optionally supplemented by the automatic summary."""
 
-    extras: Mapping[str, list[str]] = field(default_factory=dict)
+    choices: Mapping[str, list[str]] = field(default_factory=dict)
+    include_summary: bool = True
 
     @classmethod
-    def from_options(cls, options: Mapping[str, Any]) -> SummarySelection | None:
-        if options.get(CONF_IMPORT_MODE, MODE_FULL) != MODE_SUMMARY:
-            return None
-        return cls(options.get(CONF_SUMMARY_EXTRAS, {}))
+    def from_options(cls, options: Mapping[str, Any]) -> EntitySelection | None:
+        mode = options.get(CONF_IMPORT_MODE, MODE_FULL)
+        if mode == MODE_MANUAL:
+            return cls(options.get(CONF_MANUAL_ENTITIES, {}), include_summary=False)
+        if mode == MODE_SUMMARY:
+            return cls(options.get(CONF_SUMMARY_EXTRAS, {}))
+        return None
 
     def default_item_ids(self, items: Mapping[str, Item]) -> set[str]:
         """Pick a stable, bounded set and prefer items explicitly tagged for Summary."""
+        if not self.include_summary:
+            return set()
         candidates = defaultdict(list)
         for item in items.values():
             if ("ha_summary", "yes") in item.tags:
@@ -108,9 +116,9 @@ class SummarySelection:
         return selected
 
     def select_items(self, items: dict[str, Item]) -> dict[str, Item]:
-        """Include extra items for their saved host only."""
+        """Select readings by host from the current inventory."""
         defaults = self.default_item_ids(items)
-        extras = self._extra_ids("item")
+        extras = self._chosen_ids("item")
         return {
             item.id: item
             for item in items.values()
@@ -118,7 +126,19 @@ class SummarySelection:
         }
 
     def project(self, snapshot: Snapshot) -> Snapshot:
-        """Keep chosen entities while deriving one problem state for each visible host."""
+        """Limit entity discovery and optionally derive the host attention states."""
+        extras = self._chosen_ids("trigger")
+        triggers = {
+            trigger.id: trigger
+            for trigger in snapshot.triggers.values()
+            if trigger.id in extras.get(trigger.host_ids[0], ())
+        }
+        selected = replace(
+            snapshot, items=self.select_items(snapshot.items), triggers=triggers
+        )
+        if not self.include_summary:
+            return selected
+
         attention: dict[str, bool | None] = {
             host_id: False if snapshot.triggers_available else None
             for host_id in (
@@ -127,26 +147,17 @@ class SummarySelection:
                 else snapshot.tagged_hosts
             )
         }
-        extras = self._extra_ids("trigger")
-        triggers = {}
         for trigger in snapshot.triggers.values():
-            if trigger.id in extras.get(trigger.host_ids[0], ()):
-                triggers[trigger.id] = trigger
             if trigger.severity >= SERIOUS_SEVERITY and trigger.is_problem is not False:
                 for host_id in trigger.host_ids:
                     if host_id in attention and attention[host_id] is not True:
                         attention[host_id] = trigger.is_problem
 
-        return replace(
-            snapshot,
-            items=self.select_items(snapshot.items),
-            triggers=triggers,
-            attention=attention,
-        )
+        return replace(selected, attention=attention)
 
-    def _extra_ids(self, kind: str) -> dict[str, set[str]]:
+    def _chosen_ids(self, kind: str) -> dict[str, set[str]]:
         prefix = f"{kind}_"
         return {
             host: {key.removeprefix(prefix) for key in keys if key.startswith(prefix)}
-            for host, keys in self.extras.items()
+            for host, keys in self.choices.items()
         }

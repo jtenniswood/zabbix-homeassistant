@@ -14,7 +14,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from yarl import URL
 
 from .metadata import ValueMapping, mapped_label
-from .summary import SummarySelection
+from .summary import EntitySelection
 
 ENDPOINT = "api_jsonrpc.php"
 TIMEOUT = ClientTimeout(total=30)
@@ -239,7 +239,7 @@ class ZabbixClient:
         )
 
     async def async_snapshot(
-        self, scope: ImportScope, summary: SummarySelection | None = None
+        self, scope: ImportScope, selection: EntitySelection | None = None
     ) -> Snapshot:
         """Refresh the list of entities periodically and poll their latest readings."""
         now = monotonic()
@@ -252,7 +252,7 @@ class ZabbixClient:
             self._inventory_at = now
             self._inventory_scope = scope
         hosts, inventory = self._inventory
-        selected = summary.select_items(inventory) if summary else inventory
+        selected = selection.select_items(inventory) if selection else inventory
         items, triggers = await asyncio.gather(
             self._async_readings(scope, selected),
             self._async_triggers(scope, hosts, inventory),

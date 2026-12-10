@@ -368,7 +368,7 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     )
     assert f"`{log}`" in result["description_placeholders"]["removed_entities"]
     result = await options.async_configure(
-        result["flow_id"], {"preview_action": "choose_extras"}
+        result["flow_id"], {"preview_action": "choose_entities"}
     )
     [host] = entry.runtime_data.data.hosts
     result = await options.async_configure(result["flow_id"], {"host": host})
@@ -389,3 +389,25 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(needs_attention).state == "on"
+
+    # Keep a single real trigger while dropping all per-host readings.
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], {"next_step_id": "import_scope"}
+    )
+    result = await options.async_configure(result["flow_id"], {"import_mode": "manual"})
+    result = await options.async_configure(
+        result["flow_id"], {"preview_action": "choose_entities"}
+    )
+    result = await options.async_configure(result["flow_id"], {"host": host})
+    result = await options.async_configure(
+        result["flow_id"], {"extra_entities": [f"trigger_{trigger}"]}
+    )
+    assert result["description_placeholders"]["numeric"] == "0"
+    await options.async_configure(result["flow_id"], {"preview_action": "apply"})
+    await hass.async_block_till_done()
+    assert not entry.runtime_data.data.items
+    assert not entry.runtime_data.data.attention
+    assert hass.states.get(problem).state == "on"
+    assert hass.states.get(log).state == "unavailable"
+    assert hass.states.get(overview).state == "1"

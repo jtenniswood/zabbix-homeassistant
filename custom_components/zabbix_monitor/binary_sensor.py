@@ -31,7 +31,7 @@ async def async_setup_entry(
         lambda trigger: ZabbixTriggerSensor(entry, trigger),
         async_add_entities,
     )
-    if entry.runtime_data.summary is not None:
+    if entry.runtime_data.selection and entry.runtime_data.selection.include_summary:
         async_discover_entities(
             entry,
             lambda snapshot: {

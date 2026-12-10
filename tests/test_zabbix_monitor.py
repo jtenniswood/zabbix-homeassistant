@@ -787,7 +787,7 @@ async def test_fresh_reading_does_not_emit_transient_stale_alert(
 async def test_summary_picks_key_readings_and_groups_serious_problems(
     hass: HomeAssistant, zabbix: FakeZabbix
 ):
-    """Default to a compact import and keep health independent of selected items."""
+    """Keep Summary compact and derive health independently of selected items."""
     zabbix.hosts.append({"hostid": "900", "name": "Router"})
     zabbix.items = [
         item("200", key_="system.cpu.util"),
@@ -815,7 +815,7 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     flow = hass.config_entries.flow
     result = await flow.async_init(DOMAIN, context={"source": "user"})
     result = await flow.async_configure(result["flow_id"], SETTINGS)
-    result = await flow.async_configure(result["flow_id"], {})
+    result = await flow.async_configure(result["flow_id"], {"import_mode": "summary"})
     assert result["step_id"] == "preview"
     assert result["description_placeholders"]["attention"] == "2"
     assert result["description_placeholders"]["numeric"] == "6"
@@ -868,7 +868,7 @@ async def test_summary_previews_removals_and_keeps_per_device_extras(
     hass.config_entries.async_update_entry(entry, options={})
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    assert entry.runtime_data.summary is None
+    assert entry.runtime_data.selection is None
 
     primary = entity_id(hass, entry, "sensor", "item_200")
     extra_nas = entity_id(hass, entry, "sensor", "item_202")
@@ -901,7 +901,7 @@ async def test_summary_previews_removals_and_keeps_per_device_extras(
 
     for host, extras in (("100", ["item_202", "trigger_300"]), ("900", ["item_900"])):
         result = await options.async_configure(
-            result["flow_id"], {"preview_action": "choose_extras"}
+            result["flow_id"], {"preview_action": "choose_entities"}
         )
         result = await options.async_configure(result["flow_id"], {"host": host})
         [selector] = result["data_schema"].schema.values()
@@ -1045,3 +1045,117 @@ async def test_freshness_settings_during_setup_retry(
     await options.async_configure(result["flow_id"], {"hours": 0})
     await hass.async_block_till_done()
     assert entry.options["age_limits"] == {}
+
+
+async def test_manual_import_setup_and_management(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Create only checked entities and retain their IDs when editing the selection."""
+    zabbix.items[0]["key_"] = "icmpping"
+    zabbix.hosts.append({"hostid": "900", "name": "Router"})
+    zabbix.items.append(item("900", hostid="900"))
+
+    async def choose(flow, result, host, choices):
+        result = await flow.async_configure(
+            result["flow_id"], {"preview_action": "choose_entities"}
+        )
+        result = await flow.async_configure(result["flow_id"], {"host": host})
+        return await flow.async_configure(
+            result["flow_id"], {"extra_entities": choices}
+        )
+
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    result = await flow.async_configure(result["flow_id"], SETTINGS)
+    result = await flow.async_configure(result["flow_id"], {})
+    assert result["description_placeholders"]["hosts"] == "0"
+    # Follow the suggested next action in a new connection.
+    result = await flow.async_configure(result["flow_id"], {})
+    assert result["step_id"] == "extra_device"
+    result = await flow.async_configure(result["flow_id"], {"host": "100"})
+    result = await flow.async_configure(
+        result["flow_id"], {"extra_entities": ["trigger_300"]}
+    )
+    result = await choose(flow, result, "900", ["item_900"])
+    assert result["description_placeholders"]["numeric"] == "1"
+    assert result["description_placeholders"]["triggers"] == "1"
+    assert result["description_placeholders"]["attention"] == "0"
+    assert not hass.config_entries.async_entries(DOMAIN)
+    result = await flow.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    entry = result["result"]
+    assert entry.options["import_mode"] == "manual"
+    reading = entity_id(hass, entry, "sensor", "item_900")
+    alarm = entity_id(hass, entry, "binary_sensor", "trigger_300")
+    assert hass.states.get(reading).state == "12.5"
+    assert hass.states.get(alarm).state == STATE_ON
+    assert entity_id(hass, entry, "binary_sensor", "attention_100") is None
+    assert entity_id(hass, entry, "sensor", "item_200") is None
+
+    zabbix.items.append(item("910", key_="temperature"))
+    zabbix.triggers.append({**zabbix.triggers[0], "triggerid": "310"})
+    zabbix.calls.clear()
+    with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+        await entry.runtime_data.async_refresh()
+    assert entity_id(hass, entry, "sensor", "item_910") is None
+    assert entity_id(hass, entry, "binary_sensor", "trigger_310") is None
+    assert [
+        params["itemids"]
+        for method, params in zabbix.calls
+        if method == "item.get" and "itemids" in params
+    ] == [["900"]]
+
+    options = hass.config_entries.options
+
+    async def manage(mode):
+        result = await options.async_init(entry.entry_id)
+        result = await options.async_configure(
+            result["flow_id"], {"next_step_id": "import_scope"}
+        )
+        return await options.async_configure(result["flow_id"], {"import_mode": mode})
+
+    result = await manage("manual")
+    result = await choose(options, result, "900", [])
+    assert reading in result["description_placeholders"]["removed_entities"]
+    assert alarm not in result["description_placeholders"]["removed_entities"]
+    assert hass.states.get(reading).state == "12.5"
+    await options.async_configure(result["flow_id"], {"preview_action": "apply"})
+    await hass.async_block_till_done()
+    registry = entity_registry.async_get(hass)
+    assert hass.states.get(reading).state == STATE_UNAVAILABLE
+    assert (
+        registry.async_get(reading).hidden_by
+        is entity_registry.RegistryEntryHider.INTEGRATION
+    )
+
+    result = await manage("summary")
+    result = await choose(options, result, "100", ["item_202"])
+    await options.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    result = await manage("manual")
+    assert result["description_placeholders"]["triggers"] == "1"
+    assert result["description_placeholders"]["text"] == "0"
+    result = await choose(options, result, "900", ["item_900"])
+    await options.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    assert entity_id(hass, entry, "sensor", "item_900") == reading
+    assert hass.states.get(reading).state == "12.5"
+    assert registry.async_get(reading).hidden_by is None
+    assert entry.options["summary_extras"] == {"100": ["item_202"]}
+
+
+async def test_empty_manual_import(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Allow a new connection to be saved with no host entities."""
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    result = await flow.async_configure(result["flow_id"], SETTINGS)
+    result = await flow.async_configure(result["flow_id"], {})
+    result = await flow.async_configure(result["flow_id"], {"preview_action": "apply"})
+    await hass.async_block_till_done()
+    entry = result["result"]
+    entries = entity_registry.async_entries_for_config_entry(
+        entity_registry.async_get(hass), entry.entry_id
+    )
+    assert [entity.unique_id for entity in entries] == [
+        f"{entry.entry_id}_diagnostic_last_poll"
+    ]

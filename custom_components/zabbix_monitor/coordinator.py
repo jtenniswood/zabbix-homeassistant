@@ -21,7 +21,7 @@ from .api import ImportScope, Snapshot, ZabbixAuthError, ZabbixClient, ZabbixErr
 from .const import DOMAIN, UPDATE_INTERVAL
 from .incidents import IncidentMonitor
 from .service_levels import ServiceLevelMonitor
-from .summary import SummarySelection
+from .summary import EntitySelection
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -53,7 +53,7 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
             always_update=False,
         )
         self.scope = ImportScope.from_options(entry.options)
-        self.summary = SummarySelection.from_options(entry.options)
+        self.selection = EntitySelection.from_options(entry.options)
         self.age_limits: dict[str, float] = entry.options.get("age_limits", {})
         self.last_success_at: datetime | None = None
         self.last_refresh_ms: int | None = None
@@ -89,7 +89,7 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
         """Refresh all monitoring data in a single coordinator update."""
         started = perf_counter()
         try:
-            data = await self.client.async_snapshot(self.scope, self.summary)
+            data = await self.client.async_snapshot(self.scope, self.selection)
         except ZabbixAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except ZabbixError as err:
@@ -100,7 +100,7 @@ class ZabbixCoordinator(DataUpdateCoordinator[Snapshot]):
         if self.service_levels is not None:
             await self.service_levels.async_refresh()
         self.last_refresh_ms = round((perf_counter() - started) * 1000)
-        return self.summary.project(data) if self.summary else data
+        return self.selection.project(data) if self.selection else data
 
     @callback
     def _async_refresh_finished(self) -> None:
