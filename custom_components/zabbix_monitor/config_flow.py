@@ -262,7 +262,7 @@ class ImportSteps:
         for trigger in triggers.values():
             sensors[trigger.host_ids[0]].append(trigger.name)
         for host_id in candidate.attention:
-            sensors[host_id].append("Needs attention")
+            sensors[host_id].append("Health")
 
         def display_name(name: str) -> str:
             # Names originate in Zabbix and appear in a Markdown form description.
