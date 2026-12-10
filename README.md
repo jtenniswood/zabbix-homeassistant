@@ -56,6 +56,32 @@ Select the host that runs Zabbix's [Proxmox VE by HTTP template](https://www.zab
 
 **Summary** and **Full import** both show available cluster utilization sensors. With the older template, Home Assistant calculates cluster CPU as the average of the reported node percentages and RAM utilization as total used RAM divided by total capacity. Cluster network rates add the reported node rates, including traffic between nodes. Derived values require readings from all visible nodes and are unavailable when required readings are missing or a visible node reports offline. Home Assistant derives storage utilization per pool for the older template because the same shared pool can appear on more than one node. Cluster storage totals appear when Zabbix supplies them.
 
+## Monitor CPU usage on macOS
+
+The macOS Zabbix template reports processor load averages. To add overall CPU usage as a percentage, use the [macOS CPU agent configuration](examples/zabbix/macos-cpu.conf) on the Mac. It samples macOS `top` over one second and subtracts the idle percentage from 100. [Zabbix macOS template](https://www.zabbix.com/integrations/macos)
+
+1. Copy `macos-cpu.conf` to the Mac. Add an `Include=/absolute/path/to/macos-cpu.conf` line to the configuration used by the running `zabbix_agentd` service. If that configuration already includes the file through a wildcard, use the existing include. Define `system.cpu.util` once.
+2. Test the key using the path to the agent configuration. Expect a number from 0 to 100, such as `[t|7.72]`. Then restart the Zabbix agent service to load the change.
+
+   ```sh
+   zabbix_agentd -c /path/to/zabbix_agentd.conf -t system.cpu.util
+   ```
+
+3. In Zabbix, go to **Data collection → Hosts → Items** for the Mac. Create and enable the item with these settings. If the key already exists on the host, use that item.
+
+   | Field | Value |
+   | --- | --- |
+   | Name | CPU usage |
+   | Type | Zabbix agent |
+   | Key | `system.cpu.util` |
+   | Type of information | Numeric (float) |
+   | Units | `%` |
+   | Update interval | `1m` |
+
+   Use **Zabbix agent (active)** as the item type if the Mac uses active checks only. Check **Monitoring → Latest data** for the first percentage sample.
+
+4. In Home Assistant, **Summary** and **Full import** discover **CPU usage** on the next inventory refresh, within five minutes. In **Choose manually** mode, select **CPU usage** for the Mac in the integration's **Configure** flow.
+
 ## Charts, counters, and value maps
 
 Recognized temperature, power, data-rate, and disk or memory size readings use Home Assistant's native units and measurement statistics. Energy and generic data-size items reserve statistics for a Zabbix item tag named `ha_state_class`. Give the tag a value such as `total_increasing` for an accumulating counter that can reset, or `measurement` for a reading that can move in both directions. Home Assistant's rules for the sensor type determine which state classes are available.
