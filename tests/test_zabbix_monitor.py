@@ -956,6 +956,63 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     assert hass.states.get(router_health).state == STATE_UNKNOWN
 
 
+@pytest.mark.parametrize(
+    ("expected_keys", "other_keys"),
+    [
+        (
+            (
+                "icmpping",
+                "system.cpu.util",
+                "vm.memory.size[pavailable]",
+                "vfs.fs.dependent.size[/,pfree]",
+            ),
+            (
+                "icmppingsec",
+                "icmppingloss",
+                "system.cpu.util[0,user]",
+                "vm.memory.util",
+                "vfs.fs.size[/,pused]",
+                "vfs.fs.size[/data,pfree]",
+            ),
+        ),
+        (
+            (
+                "vmware.hv.status[url,host]",
+                "vmware.hv.cpu.usage.perf[url,host]",
+                "vmware.hv.memory.used[url,host]",
+                "vmware.hv.datastore.size[url,host,datastore,pfree]",
+            ),
+            (
+                "icmpping",
+                "icmppingsec",
+                "vmware.hv.cpu.usage[url,host]",
+                "vmware.hv.datastore.size[url,host,datastore]",
+                "vmware.vm.cpu.usage[url,guest]",
+            ),
+        ),
+    ],
+)
+async def test_summary_prioritizes_hypervisor_health_and_resources(
+    hass: HomeAssistant, zabbix: FakeZabbix, expected_keys, other_keys
+):
+    """Prefer core host readings over diagnostic, guest, and redundant metrics."""
+    zabbix.hosts[0]["name"] = "Hypervisor"
+    zabbix.items = [
+        item(str(item_id), key_=key)
+        for item_id, key in enumerate((*other_keys, *expected_keys), start=200)
+    ]
+
+    entry = (await configure(hass, scope={"import_mode": "summary"}))["result"]
+    assert {item.key for item in entry.runtime_data.data.items.values()} == set(
+        expected_keys
+    )
+    for reading in entry.runtime_data.data.items.values():
+        sensor_id = entity_id(hass, entry, "sensor", f"item_{reading.id}")
+        assert hass.states.get(sensor_id).state == "12.5"
+    health_id = entity_id(hass, entry, "binary_sensor", "attention_100")
+    assert hass.states.get(health_id).state == STATE_ON
+
+
 async def test_summary_previews_removals_and_keeps_per_device_extras(
     hass: HomeAssistant, zabbix: FakeZabbix
 ):
