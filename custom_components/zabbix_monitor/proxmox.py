@@ -161,6 +161,15 @@ SUMMARY_LABELS = {
 }
 
 
+def proxmox_host_ids(items: Mapping[str, Item]) -> frozenset[str]:
+    """Identify hosts using either generation of the Proxmox template."""
+    return frozenset(
+        item.host_id
+        for item in items.values()
+        if item.key.startswith(("proxmox.", "proxmox_ve."))
+    )
+
+
 def is_proxmox_reading(key: str) -> bool:
     """Recognize measurements from either template for sensor metadata."""
     return key.startswith(DERIVED_PREFIX) or _resource(key) is not None

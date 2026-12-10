@@ -21,7 +21,7 @@ from .metadata import (
     sensor_name,
     trigger_name,
 )
-from .proxmox import derived_items
+from .proxmox import derived_items, proxmox_host_ids
 from .summary import EntitySelection
 
 ENDPOINT = "api_jsonrpc.php"
@@ -180,6 +180,7 @@ class Snapshot:
     triggers_available: bool = True
     attention: dict[str, bool | None] = field(default_factory=dict)
     tagged_hosts: frozenset[str] | None = None
+    proxmox_hosts: frozenset[str] = frozenset()
 
 
 def item_value(row: dict[str, Any], value_type: str) -> float | int | str | None:
@@ -281,6 +282,7 @@ class ZabbixClient:
             tagged_hosts=frozenset(item.host_id for item in items.values())
             if scope.tag_name
             else None,
+            proxmox_hosts=proxmox_host_ids(items),
         )
 
     async def async_snapshot(
@@ -330,6 +332,7 @@ class ZabbixClient:
             tagged_hosts=frozenset(item.host_id for item in inventory.values())
             if scope.tag_name
             else None,
+            proxmox_hosts=proxmox_host_ids(inventory),
         )
 
     async def _async_inventory(

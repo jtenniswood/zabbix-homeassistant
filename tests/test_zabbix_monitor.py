@@ -1498,6 +1498,7 @@ async def test_legacy_proxmox_node_and_cluster_utilization(
     }
     assert raw_keys <= readings.keys()
     if mode == "summary":
+        assert "100" not in entry.runtime_data.data.attention
         assert {
             key for key in readings if key.startswith("proxmox.node.")
         } == raw_keys
@@ -1623,6 +1624,7 @@ async def test_proxmox_summary_previews_native_cluster_and_node_readings(
     )
     preview = result["description_placeholders"]["devices"]
     assert "pve-a RAM used" in preview
+    assert "Health" not in preview
     assert "cluster.nodes" not in preview
     result = await flow.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
@@ -1645,11 +1647,15 @@ async def test_proxmox_summary_previews_native_cluster_and_node_readings(
     assert await hass.config_entries.async_reload(entry.entry_id)
     count_id = entity_id(hass, entry, "sensor", f"item_{200 + len(keys)}")
     assert registry.async_get(count_id).hidden_by is None
+    old_health = registry.async_get_or_create(
+        "binary_sensor", DOMAIN, f"{entry.entry_id}_attention_100", config_entry=entry
+    )
 
     hass.config_entries.async_update_entry(
         entry, options={**entry.options, "import_mode": "summary"}
     )
     assert await hass.config_entries.async_reload(entry.entry_id)
+    assert registry.async_get(old_health.entity_id) is None
     assert (
         registry.async_get(count_id).hidden_by
         is entity_registry.RegistryEntryHider.INTEGRATION

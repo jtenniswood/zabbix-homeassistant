@@ -74,13 +74,17 @@ def async_excluded_host_devices(
 
 @callback
 def async_remove_excluded_imports(entry: ZabbixConfigEntry) -> None:
-    """Remove entities and devices confirmed in Configure after a successful reload."""
+    """Remove retired entities and imports confirmed in Configure."""
     pending_entities = set(entry.options.get(CONF_PENDING_ENTITY_REMOVALS, ()))
     pending_devices = set(entry.options.get(CONF_PENDING_DEVICE_REMOVALS, ()))
-    if not pending_entities and not pending_devices:
+    coordinator = entry.runtime_data
+    prefix = f"{entry.entry_id}_"
+    removable_entities = pending_entities | {
+        f"{prefix}attention_{host_id}" for host_id in coordinator.data.proxmox_hosts
+    }
+    if not removable_entities and not pending_devices:
         return
 
-    coordinator = entry.runtime_data
     hass = coordinator.hass
     excluded_devices = set()
     if pending_devices:
@@ -89,12 +93,11 @@ def async_remove_excluded_imports(entry: ZabbixConfigEntry) -> None:
             hass, entry, retained
         )
     current = import_entity_keys(coordinator.data, coordinator.age_limits)
-    prefix = f"{entry.entry_id}_"
     registry = entity_registry.async_get(hass)
     for entity in entity_registry.async_entries_for_config_entry(
         registry, entry.entry_id
     ):
-        if entity.platform != DOMAIN or entity.unique_id not in pending_entities:
+        if entity.platform != DOMAIN or entity.unique_id not in removable_entities:
             continue
         key = entity.unique_id.removeprefix(prefix)
         if key in current or (
@@ -122,10 +125,11 @@ def async_remove_excluded_imports(entry: ZabbixConfigEntry) -> None:
         else:
             devices.async_update_device(device_id, remove_config_entry_id=entry.entry_id)
 
-    options = dict(entry.options)
-    options.pop(CONF_PENDING_ENTITY_REMOVALS, None)
-    options.pop(CONF_PENDING_DEVICE_REMOVALS, None)
-    hass.config_entries.async_update_entry(entry, options=options)
+    if pending_entities or pending_devices:
+        options = dict(entry.options)
+        options.pop(CONF_PENDING_ENTITY_REMOVALS, None)
+        options.pop(CONF_PENDING_DEVICE_REMOVALS, None)
+        hass.config_entries.async_update_entry(entry, options=options)
 
 
 @callback
