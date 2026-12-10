@@ -70,6 +70,7 @@ class ImportScope:
     group_ids: tuple[str, ...] = ()
     tag_name: str = ""
     tag_value: str = ""
+    host_ids: tuple[str, ...] | None = None
 
     @classmethod
     def from_options(cls, options: Mapping[str, Any]) -> ImportScope:
@@ -78,28 +79,33 @@ class ImportScope:
             tuple(options.get("host_groups", ())),
             options.get("tag_name", "").strip(),
             options.get("tag_value", "").strip(),
+            tuple(options["host_ids"]) if "host_ids" in options else None,
         )
 
     def as_options(self) -> dict[str, Any]:
         """Serialize the selected scope for a config entry."""
         return {
             "host_groups": list(self.group_ids),
+            **({"host_ids": list(self.host_ids)} if self.host_ids is not None else {}),
             "tag_name": self.tag_name,
             "tag_value": self.tag_value,
         }
 
     @property
-    def groups(self) -> dict[str, Any]:
-        """Return the Zabbix group filter, if selected."""
-        return {"groupids": list(self.group_ids)} if self.group_ids else {}
+    def host_filters(self) -> dict[str, Any]:
+        """Apply group membership and the saved machine selection together."""
+        filters = {"groupids": list(self.group_ids)} if self.group_ids else {}
+        if self.host_ids is not None:
+            filters["hostids"] = list(self.host_ids)
+        return filters
 
     @property
     def item_filters(self) -> dict[str, Any]:
         """Use an exact tag name and value, or match any value if blank."""
         if not self.tag_name:
-            return self.groups
+            return self.host_filters
         return {
-            **self.groups,
+            **self.host_filters,
             "tags": [
                 {
                     "tag": self.tag_name,
@@ -224,6 +230,23 @@ class ZabbixClient:
             return None
         return {row["groupid"]: row["name"] for row in rows}
 
+    async def async_hosts(self, scope: ImportScope) -> dict[str, Host]:
+        """List monitored machines without fetching their sensors."""
+        if scope.host_ids == ():
+            return {}
+        rows = await self.async_rows(
+            "host.get",
+            {
+                "output": ["hostid", "name"],
+                "monitored_hosts": True,
+                **scope.host_filters,
+            },
+        )
+        try:
+            return {row["hostid"]: Host(row["hostid"], row["name"]) for row in rows}
+        except (KeyError, TypeError) as err:
+            raise ZabbixError("Unexpected host in the Zabbix API response") from err
+
     async def async_preview(self, scope: ImportScope) -> Snapshot:
         """Count entities using discovery metadata without reading item values."""
         hosts, items = await self._async_inventory(scope)
@@ -271,11 +294,10 @@ class ZabbixClient:
         self, scope: ImportScope
     ) -> tuple[dict[str, Host], dict[str, Item]]:
         """Fetch filtered hosts and item definitions for discovery."""
-        host_rows, item_rows = await asyncio.gather(
-            self.async_rows(
-                "host.get",
-                {"output": ["hostid", "name"], "monitored_hosts": True, **scope.groups},
-            ),
+        if scope.host_ids == ():
+            return {}, {}
+        hosts, item_rows = await asyncio.gather(
+            self.async_hosts(scope),
             self.async_rows(
                 "item.get",
                 {
@@ -296,9 +318,6 @@ class ZabbixClient:
             ),
         )
         try:
-            hosts = {
-                row["hostid"]: Host(row["hostid"], row["name"]) for row in host_rows
-            }
             items = {}
             for row in item_rows:
                 value_type = str(row["value_type"])
@@ -390,7 +409,7 @@ class ZabbixClient:
             "output": ["triggerid", "description", "state", "priority", "value"],
             "monitored": True,
             "selectHosts": ["hostid"],
-            **scope.groups,
+            **scope.host_filters,
         }
         if scope.tag_name:
             params["itemids"] = list(items)

@@ -273,12 +273,17 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
         result["flow_id"],
         {
             "host_groups": [group],
-            "import_mode": "full",
-            "tag_name": "homeassistant",
-            "tag_value": "yes",
+            "tags": {"tag_name": "homeassistant", "tag_value": "yes"},
         },
     )
+    assert result["step_id"] == "machines"
+    result = await flow.async_configure(result["flow_id"], {"import_mode": "full"})
+    details = result["description_placeholders"]["devices"]
+    assert all(
+        name in details for name in (HOST, "Power 0", "Log 0", "NAS power elevated")
+    )
     assert result["description_placeholders"] == {
+        "devices": details,
         "hosts": "1",
         "numeric": str(NUMERIC_ITEMS),
         "text": str(LOG_ITEMS),
@@ -360,6 +365,7 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     result = await options.async_configure(
         result["flow_id"], {"next_step_id": "import_scope"}
     )
+    result = await options.async_configure(result["flow_id"], {})
     result = await options.async_configure(
         result["flow_id"], {"import_mode": "summary"}
     )
@@ -395,11 +401,9 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     result = await options.async_configure(
         result["flow_id"], {"next_step_id": "import_scope"}
     )
+    result = await options.async_configure(result["flow_id"], {})
     result = await options.async_configure(result["flow_id"], {"import_mode": "manual"})
-    result = await options.async_configure(
-        result["flow_id"], {"preview_action": "choose_entities"}
-    )
-    result = await options.async_configure(result["flow_id"], {"host": host})
+    assert result["step_id"] == "extra_entities"
     result = await options.async_configure(
         result["flow_id"], {"extra_entities": [f"trigger_{trigger}"]}
     )

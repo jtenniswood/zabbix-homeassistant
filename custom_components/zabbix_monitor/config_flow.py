@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+from collections import defaultdict, deque
+from dataclasses import replace
+from html import escape
 from typing import Any
 
 import voluptuous as vol
@@ -14,6 +18,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.selector import (
     NumberSelector,
@@ -30,6 +35,7 @@ from homeassistant.helpers.selector import (
 from yarl import URL
 
 from .api import (
+    Host,
     ImportScope,
     Snapshot,
     ZabbixAuthError,
@@ -77,6 +83,9 @@ class ImportSteps:
     _manual: dict[str, list[str]]
     _preview: Snapshot
     _extra_host: str
+    _hosts: dict[str, Host]
+    _remaining_hosts: deque[str]
+    _age_limits: dict[str, float]
 
     def _import_options(self) -> dict[str, Any]:
         return {
@@ -91,22 +100,12 @@ class ImportSteps:
         return self._manual if self._mode == MODE_MANUAL else self._extras
 
     def _device_choices(self) -> dict[str, str]:
-        """List eligible devices and keep saved manual choices editable by ID."""
-        if self._mode == MODE_MANUAL:
-            host_ids = set(self._manual)
-            host_ids.update(item.host_id for item in self._preview.items.values())
-            host_ids.update(
-                trigger.host_ids[0] for trigger in self._preview.triggers.values()
-            )
-        elif self._preview.tagged_hosts is not None:
-            host_ids = self._preview.tagged_hosts
-        else:
-            host_ids = self._preview.hosts.keys()
+        """Use only machines in the current preview, in display order."""
         return {
-            host_id: self._preview.hosts[host_id].name
-            if host_id in self._preview.hosts
-            else host_id
-            for host_id in host_ids
+            host.id: host.name
+            for host in sorted(
+                self._preview.hosts.values(), key=lambda h: (h.name.casefold(), h.id)
+            )
         }
 
     def _removed_entity_ids(self, candidate: Snapshot) -> list[str]:
@@ -116,67 +115,145 @@ class ImportSteps:
     async def async_step_scope(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Choose which Zabbix entities to import."""
+        """Choose the groups whose machines should appear on the next screen."""
         errors = {}
         if user_input is not None:
-            self._mode = user_input[CONF_IMPORT_MODE]
-            self._scope = ImportScope.from_options(user_input)
-            if self._scope.tag_value and not self._scope.tag_name:
-                errors["tag_name"] = "tag_name_required"
+            scope = ImportScope.from_options(
+                {**user_input, **user_input.get("tags", {})}
+            )
+            if set(scope.group_ids) == set(self._scope.group_ids):
+                scope = replace(scope, host_ids=self._scope.host_ids)
+            self._scope = scope
+            if scope.tag_value and not scope.tag_name:
+                errors["base"] = "tag_name_required"
             else:
                 try:
-                    self._preview = await self._client.async_preview(self._scope)
+                    self._hosts = await self._client.async_hosts(
+                        replace(scope, host_ids=None)
+                    )
                 except ZabbixError:
                     errors["base"] = "preview_failed"
                 else:
-                    return await self.async_step_preview()
+                    return await self.async_step_machines()
 
-        fields = {
-            vol.Required(CONF_IMPORT_MODE, default=self._mode): SelectSelector(
-                SelectSelectorConfig(
-                    options=[MODE_MANUAL, MODE_SUMMARY, MODE_FULL],
-                    mode=SelectSelectorMode.DROPDOWN,
-                    translation_key="import_mode",
-                )
-            ),
-            vol.Optional("tag_name", default=self._scope.tag_name): TextSelector(),
-            vol.Optional("tag_value", default=self._scope.tag_value): TextSelector(),
-        }
+        fields = {}
         if self._groups is not None or self._scope.group_ids:
             groups = dict(self._groups or {})
             for group_id in self._scope.group_ids:
                 groups.setdefault(group_id, group_id)
-            fields = {
-                vol.Optional(
-                    "host_groups", default=list(self._scope.group_ids)
-                ): SelectSelector(
+            fields[vol.Optional("host_groups", default=list(self._scope.group_ids))] = (
+                SelectSelector(
                     SelectSelectorConfig(
                         options=[
-                            SelectOptionDict(value=group_id, label=name)
-                            for group_id, name in groups.items()
+                            SelectOptionDict(value=key, label=name)
+                            for key, name in groups.items()
                         ],
-                        mode=SelectSelectorMode.DROPDOWN,
+                        mode=SelectSelectorMode.LIST,
                         multiple=True,
                     )
-                ),
-                **fields,
-            }
+                )
+            )
+        fields[vol.Optional("tags", default=dict)] = section(
+            vol.Schema(
+                {
+                    vol.Optional(
+                        "tag_name", default=self._scope.tag_name
+                    ): TextSelector(),
+                    vol.Optional(
+                        "tag_value", default=self._scope.tag_value
+                    ): TextSelector(),
+                }
+            ),
+            {"collapsed": not (self._scope.tag_name or self._scope.tag_value)},
+        )
         return self.async_show_form(
             step_id="scope", data_schema=vol.Schema(fields), errors=errors
+        )
+
+    async def async_step_machines(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose machines before loading their readings and problem sensors."""
+        errors = {}
+        empty_group = not self._hosts and self._scope.host_ids is None
+        if user_input is not None:
+            if empty_group and user_input["empty_action"] == "edit_filters":
+                return await self.async_step_scope()
+            if not empty_group:
+                self._scope = replace(
+                    self._scope, host_ids=tuple(sorted(user_input["host_ids"]))
+                )
+            self._mode = user_input[CONF_IMPORT_MODE]
+            try:
+                self._preview = await self._client.async_preview(self._scope)
+            except ZabbixError:
+                errors["base"] = "preview_failed"
+            else:
+                self._remaining_hosts = deque(
+                    self._device_choices() if self._mode == MODE_MANUAL else ()
+                )
+                if self._remaining_hosts:
+                    self._extra_host = self._remaining_hosts.popleft()
+                    return await self.async_step_extra_entities()
+                return await self.async_step_preview()
+
+        hosts = {host.id: host.name for host in self._hosts.values()}
+        selected = self._scope.host_ids
+        for host_id in selected or ():
+            # Preserve temporarily unavailable machines when editing the same groups.
+            hosts.setdefault(host_id, host_id)
+        fields = {}
+        if empty_group:
+            fields[vol.Required("empty_action", default="edit_filters")] = (
+                SelectSelector(
+                    SelectSelectorConfig(
+                        options=["edit_filters", "wait"],
+                        mode=SelectSelectorMode.LIST,
+                        translation_key="empty_action",
+                    )
+                )
+            )
+        else:
+            fields[
+                vol.Required(
+                    "host_ids", default=list(hosts if selected is None else selected)
+                )
+            ] = SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(
+                            value=key, label=f"{name} ({key})" if key != name else key
+                        )
+                        for key, name in sorted(
+                            hosts.items(), key=lambda row: (row[1].casefold(), row[0])
+                        )
+                    ],
+                    mode=SelectSelectorMode.LIST,
+                    multiple=True,
+                )
+            )
+        fields[vol.Required(CONF_IMPORT_MODE, default=self._mode)] = SelectSelector(
+            SelectSelectorConfig(
+                options=[MODE_MANUAL, MODE_SUMMARY, MODE_FULL],
+                mode=SelectSelectorMode.DROPDOWN,
+                translation_key="import_mode",
+            )
+        )
+        return self.async_show_form(
+            step_id="machines", data_schema=vol.Schema(fields), errors=errors
         )
 
     async def async_step_preview(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Confirm the import or go back to edit the filters."""
-        actions = ["apply", "edit_filters"]
-        default_action = "apply"
+        actions = ["apply", "edit_machines", "edit_filters"]
         if self._mode != MODE_FULL and self._device_choices():
-            actions.insert(0, "choose_entities")
-            if self._mode == MODE_MANUAL and not self._manual:
-                default_action = "choose_entities"
+            actions.insert(1, "choose_entities")
         if user_input is not None:
             action = user_input["preview_action"]
+            if action == "edit_machines":
+                return await self.async_step_machines()
             if action == "edit_filters":
                 return await self.async_step_scope()
             if action == "choose_entities":
@@ -187,17 +264,36 @@ class ImportSteps:
         candidate = selection.project(self._preview) if selection else self._preview
         items, triggers = candidate.items, candidate.triggers
         numeric = sum(item.value_type in {"0", "3"} for item in items.values())
-        host_ids = {item.host_id for item in items.values()}
-        host_ids.update(trigger.host_ids[0] for trigger in triggers.values())
-        host_ids.update(candidate.attention)
+        sensors = defaultdict(list)
+        for item in items.values():
+            sensors[item.host_id].append(item.name)
+            if item.id in self._age_limits:
+                sensors[item.host_id].append(f"{item.name} stale")
+        for trigger in triggers.values():
+            sensors[trigger.host_ids[0]].append(trigger.name)
+        for host_id in candidate.attention:
+            sensors[host_id].append("Needs attention")
+
+        def display_name(name: str) -> str:
+            # Names originate in Zabbix and appear in a Markdown form description.
+            return re.sub(
+                r"([\\`*_{}\[\]()#!|~<>])", r"\\\1", escape(" ".join(name.splitlines()))
+            )
+
+        details = []
+        for host_id, name in self._device_choices().items():
+            names = sorted(sensors.get(host_id, ()), key=str.casefold)
+            rows = [f"- {display_name(label)}" for label in names]
+            details.append(
+                f"**{display_name(name)} ({host_id})**\n"
+                + ("\n".join(rows) or "No sensors selected.")
+            )
         removed = self._removed_entity_ids(candidate)
         return self.async_show_form(
             step_id="preview",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        "preview_action", default=default_action
-                    ): SelectSelector(
+                    vol.Required("preview_action", default="apply"): SelectSelector(
                         SelectSelectorConfig(
                             options=actions,
                             mode=SelectSelectorMode.LIST,
@@ -207,7 +303,8 @@ class ImportSteps:
                 }
             ),
             description_placeholders={
-                "hosts": str(len(host_ids)),
+                "devices": "\n\n".join(details) or "No visible machines selected.",
+                "hosts": str(len(sensors)),
                 "numeric": str(numeric),
                 "text": str(len(items) - numeric),
                 "triggers": str(len(triggers)),
@@ -240,10 +337,7 @@ class ImportSteps:
                                     if name != host_id
                                     else host_id,
                                 )
-                                for host_id, name in sorted(
-                                    hosts.items(),
-                                    key=lambda host: (host[1].casefold(), host[0]),
-                                )
+                                for host_id, name in hosts.items()
                             ],
                             mode=SelectSelectorMode.DROPDOWN,
                         )
@@ -257,10 +351,13 @@ class ImportSteps:
     ) -> ConfigFlowResult:
         """Edit the host selections for the current mode."""
         if user_input is not None:
-            if extras := user_input["extra_entities"]:
+            if extras := user_input.get("extra_entities"):
                 self._choices[self._extra_host] = extras
             else:
                 self._choices.pop(self._extra_host, None)
+            if self._remaining_hosts:
+                self._extra_host = self._remaining_hosts.popleft()
+                return await self.async_step_extra_entities()
             return await self.async_step_preview()
 
         host_id = self._extra_host
@@ -302,7 +399,7 @@ class ImportSteps:
                                     key=lambda choice: choice[1].casefold(),
                                 )
                             ],
-                            mode=SelectSelectorMode.DROPDOWN,
+                            mode=SelectSelectorMode.LIST,
                             multiple=True,
                         )
                     )
@@ -359,6 +456,7 @@ class ZabbixConfigFlow(ImportSteps, ConfigFlow, domain=DOMAIN):
                     except ZabbixError:
                         errors["base"] = "cannot_connect"
                     else:
+                        self._age_limits = {}
                         self._extras = {}
                         self._manual = {}
                         self._connection = data
@@ -434,6 +532,7 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Load the latest group names before displaying the filter form."""
         options = self.config_entry.options
+        self._age_limits = options.get("age_limits", {})
         self._scope = ImportScope.from_options(options)
         self._mode = options.get(CONF_IMPORT_MODE, MODE_FULL)
         self._extras = dict(options.get(CONF_SUMMARY_EXTRAS, {}))
@@ -448,9 +547,9 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
 
     @callback
     def _finish_import(self) -> ConfigFlowResult:
-        return self.async_create_entry(
-            data={**self.config_entry.options, **self._import_options()}
-        )
+        options = dict(self.config_entry.options)
+        options.pop("host_ids", None)
+        return self.async_create_entry(data={**options, **self._import_options()})
 
     def _removed_entity_ids(self, candidate: Snapshot) -> list[str]:
         """List active registry entities that will leave the import."""
