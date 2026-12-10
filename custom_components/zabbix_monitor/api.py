@@ -265,6 +265,11 @@ class ZabbixClient:
         self, scope: ImportScope, selection: EntitySelection | None = None
     ) -> Snapshot:
         """Refresh the list of entities periodically and poll their latest readings."""
+        if scope.host_ids == ():
+            # The connection sensor still needs an authenticated response on each poll.
+            await self.async_rows("host.get", {"output": ["hostid"], "limit": 1})
+            return Snapshot({}, {}, {})
+
         now = monotonic()
         if (
             self._inventory is None

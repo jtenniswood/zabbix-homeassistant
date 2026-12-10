@@ -1178,6 +1178,12 @@ async def test_empty_manual_import(hass: HomeAssistant, zabbix: FakeZabbix):
         f"{entry.entry_id}_diagnostic_last_poll"
     ]
 
+    last_success = entry.runtime_data.last_success_at
+    zabbix.offline = True
+    await entry.runtime_data.async_refresh()
+    assert not entry.runtime_data.last_update_success
+    assert entry.runtime_data.last_success_at == last_success
+
 
 @pytest.mark.parametrize("mode", ["full", "summary", "manual"])
 async def test_selected_machines_limit_preview_and_polling(
