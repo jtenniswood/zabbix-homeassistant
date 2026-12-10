@@ -42,7 +42,7 @@ An excluded entity that was previously imported becomes unavailable. Home Assist
 
 ## Use a smaller device summary
 
-In **Summary** mode, each monitored host gets up to four recognized readings such as reachability, latency, CPU, free storage, or battery charge when the corresponding items exist. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
+In **Summary** mode, each monitored host gets up to four recognized readings. For hosts with resource metrics, Summary prioritizes host status or reachability, overall CPU utilization, memory, and free storage ahead of ping latency and packet loss. It prefers available memory and free disk space when Zabbix supplies them. For VMware hypervisors, it can use the host's overall status, CPU percentage, used memory, and free space on a datastore. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
 
 **Needs attention** turns on for active High or Disaster triggers in the configured import scope. The sensor shows unknown if the token cannot read triggers, or if a serious trigger's state is unknown and no serious problem is currently known.
 

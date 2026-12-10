@@ -33,21 +33,39 @@ def import_entity_keys(snapshot: Snapshot, age_limits: Mapping[str, float]) -> s
 
 # One automatic reading per kind. The order matters when a host has many kinds.
 KEY_READINGS = (
-    ("availability", ("icmpping", "zabbix[host,agent,available]")),
+    ("availability", ("vmware.hv.status", "icmpping", "zabbix[host,agent,available]")),
     (
         "battery_charge",
         ("ups.battery.charge", "upsadvbatterycapacity", "battery.capacity"),
     ),
     ("battery_runtime", ("ups.battery.runtime", "upsadvbatteryruntimeremaining")),
     ("power", ("ups.output.power", "upsadvoutputpower", "power")),
-    ("latency", ("icmppingsec",)),
-    ("packet_loss", ("icmppingloss",)),
-    ("cpu", ("system.cpu.util",)),
+    (
+        "cpu",
+        ("system.cpu.util", "vmware.hv.cpu.usage.perf", "vmware.hv.cpu.utilization"),
+    ),
     (
         "memory",
-        ("vm.memory.util", "vm.memory.size[pavailable]", "vm.memory.size[pused]"),
+        (
+            "vm.memory.size[pavailable]",
+            "vm.memory.size[available]",
+            "vm.memory.size[free]",
+            "vm.memory.util",
+            "vm.memory.size[pused]",
+            "vmware.hv.memory.used",
+        ),
     ),
-    ("storage", ("vfs.fs.size", "vfs.fs.dependent.size", "vfs.fs.dependent")),
+    (
+        "storage",
+        (
+            "vfs.fs.size",
+            "vfs.fs.dependent.size",
+            "vfs.fs.dependent",
+            "vmware.hv.datastore.size",
+        ),
+    ),
+    ("latency", ("icmppingsec",)),
+    ("packet_loss", ("icmppingloss",)),
     ("temperature", ("temperature", "sensor.temperature")),
 )
 
@@ -58,21 +76,25 @@ def _preference(item: Item) -> tuple[int, str, int] | None:
     if item.value_type not in {"0", "3"}:
         return None
     for priority, (kind, prefixes) in enumerate(KEY_READINGS):
-        if any(key == prefix or key.startswith(f"{prefix}[") for prefix in prefixes):
-            if kind == "cpu":
+        for preference, prefix in enumerate(prefixes):
+            if key != prefix and not key.startswith(f"{prefix}["):
+                continue
+            if prefix == "system.cpu.util":
                 cpu, _, modes = key.partition("[")[2].removesuffix("]").partition(",")
                 mode = modes.partition(",")[0]
                 if cpu.strip('"') not in {"", "all"} or mode not in {"", "util"}:
                     return None
             if kind == "storage":
-                if not key.endswith((",free]", ",pfree]", ",pused]", ",used]")):
+                mode = key.removesuffix("]").rpartition(",")[2].strip('"')
+                if mode not in {"free", "pfree", "used", "pused"}:
                     return None
                 primary = key.partition("[")[2].partition(",")[0].strip('"') in {
                     "/",
                     "c:",
                 }
-                return priority, kind, 0 if primary else 1
-            return priority, kind, 0
+                # Prefer free capacity, then the root/system volume.
+                preference = 2 * (mode in {"used", "pused"}) + (not primary)
+            return priority, kind, preference
     return None
 
 
