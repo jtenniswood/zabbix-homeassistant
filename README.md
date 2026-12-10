@@ -38,7 +38,7 @@ Each merge to `main` publishes a numbered release with the install ZIP and relea
 
 ## Manage individual entities
 
-In **Settings → Devices & services → Zabbix Monitor → Configure**, choose your groups and machines, then select **Choose manually** to edit the sensor checklist for each machine. The preview lists the existing entities that Home Assistant will remove from the entity registry when you apply the new selection and the integration reloads successfully. Each Zabbix connection still has a **Last successful connection** sensor.
+In **Settings → Devices & services → Zabbix Monitor → Configure**, choose your groups and machines, then select **Choose manually** to edit the sensor checklist for each machine. The preview lists the existing entities that Home Assistant will remove from the entity registry when you apply the new selection and the integration reloads successfully. Devices outside the new machine selection are also removed. Each Zabbix connection still has a **Last successful connection** sensor.
 
 ## Use a smaller device summary
 

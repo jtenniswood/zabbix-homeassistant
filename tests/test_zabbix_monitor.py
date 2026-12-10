@@ -1299,6 +1299,8 @@ async def test_import_removals_wait_for_successful_reload(
     alarm = entity_id(hass, entry, "binary_sensor", "trigger_300")
     poll = entity_id(hass, entry, "sensor", "diagnostic_last_poll")
     registry = entity_registry.async_get(hass)
+    devices = device_registry.async_get(hass)
+    host_device_id = registry.async_get(reading).device_id
     options = hass.config_entries.options
     result = await options.async_init(entry.entry_id)
     await options.async_configure(result["flow_id"], {})
@@ -1316,6 +1318,7 @@ async def test_import_removals_wait_for_successful_reload(
     assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
     assert registry.async_get(reading) is not None
     assert registry.async_get(alarm) is not None
+    assert devices.async_get(host_device_id) is not None
 
     zabbix.offline = False
     assert await hass.config_entries.async_reload(entry.entry_id)
@@ -1323,8 +1326,46 @@ async def test_import_removals_wait_for_successful_reload(
     assert registry.async_get(reading) is None
     assert registry.async_get(alarm) is None
     assert registry.async_get(poll) is not None
+    assert devices.async_get(host_device_id) is None
     assert hass.states.get(reading) is None
     assert hass.states.get(alarm) is None
+
+
+async def test_deselecting_host_group_removes_device(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Apply a narrower group selection to previously imported devices."""
+    zabbix.hosts.append({"hostid": "900", "name": "Router"})
+    zabbix.items.append(item("900", hostid="900"))
+    entry = (await configure(hass))["result"]
+    entities = entity_registry.async_get(hass)
+    devices = device_registry.async_get(hass)
+    nas = entity_id(hass, entry, "sensor", "item_200")
+    router = entity_id(hass, entry, "sensor", "item_900")
+    alarm = entity_id(hass, entry, "binary_sensor", "trigger_300")
+    nas_device_id = entities.async_get(nas).device_id
+    router_device_id = entities.async_get(router).device_id
+    poll = entity_id(hass, entry, "sensor", "diagnostic_last_poll")
+    poll_device_id = entities.async_get(poll).device_id
+
+    zabbix.denied_method = "trigger.get"
+    flow = hass.config_entries.options
+    result = await flow.async_init(entry.entry_id)
+    fid = result["flow_id"]
+    machines = await flow.async_configure(fid, {"host_groups": ["4"]})
+    assert machines["data_schema"]({})["host_ids"] == ["900"]
+    preview = await flow.async_configure(fid, {"import_mode": "summary"})
+    assert preview["step_id"] == "preview"
+    assert alarm in preview["description_placeholders"]["removed_entities"]
+    assert devices.async_get(nas_device_id) is not None
+
+    await flow.async_configure(fid, {"preview_action": "apply"})
+    await hass.async_block_till_done()
+    assert devices.async_get(nas_device_id) is None
+    assert entities.async_get(nas) is None
+    assert entities.async_get(alarm) is None
+    assert devices.async_get(router_device_id) is not None
+    assert devices.async_get(poll_device_id) is not None
 
 
 async def test_empty_manual_import(hass: HomeAssistant, zabbix: FakeZabbix):
