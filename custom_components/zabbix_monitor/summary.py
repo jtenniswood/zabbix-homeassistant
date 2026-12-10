@@ -222,6 +222,7 @@ class EntitySelection:
                 if snapshot.tagged_hosts is None
                 else snapshot.tagged_hosts
             )
+            if host_id not in snapshot.proxmox_hosts
         }
         for trigger in snapshot.triggers.values():
             if trigger.severity >= SERIOUS_SEVERITY and trigger.is_problem is not False:

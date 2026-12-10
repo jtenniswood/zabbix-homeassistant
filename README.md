@@ -1,6 +1,6 @@
 # Zabbix Monitor for Home Assistant
 
-Bring your Zabbix monitoring into Home Assistant dashboards and automations. **Choose manually** imports just the readings and problem triggers you select. **Summary** shows a few key readings and one **Health** sensor per host. **Full import** makes every eligible reading and trigger an entity. Home Assistant refreshes imported readings every minute.
+Bring your Zabbix monitoring into Home Assistant dashboards and automations. **Choose manually** imports just the readings and problem triggers you select. **Summary** shows key readings and, for hosts other than Proxmox, a **Health** sensor. **Full import** makes every eligible reading and trigger an entity. Home Assistant refreshes imported readings every minute.
 
 | Zabbix data | Home Assistant |
 | --- | --- |
@@ -24,7 +24,7 @@ In manual mode, new items and triggers appear in the picker. You decide which on
 2. Go to **Settings → Devices & services → Add integration** and select **Zabbix Monitor**.
 3. Enter the URL you use to open Zabbix, for example `https://monitoring.example.com/zabbix`. A full URL ending in `api_jsonrpc.php` also works. Enter your API token and keep TLS verification enabled for a trusted HTTPS certificate.
 4. Select the **Host groups** you want to browse. Leave the groups blank to see all visible machines.
-5. Under **Choose machines**, check the machines or targets to include. With **Choose manually**, you see a sensor checklist for each checked machine in turn. **Summary** picks key readings and a **Health** sensor. **Full import** includes every eligible reading and problem sensor on the checked machines.
+5. Under **Choose machines**, check the machines or targets to include. With **Choose manually**, you see a sensor checklist for each checked machine in turn. **Summary** picks key readings and adds a **Health** sensor for hosts other than Proxmox. **Full import** includes every eligible reading and problem sensor on the checked machines.
 6. Review the sensor names under each machine. You can change machines, groups, or individual choices before selecting **Apply this selection**.
 7. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
 
