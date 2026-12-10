@@ -940,7 +940,7 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
 async def test_summary_previews_removals_and_keeps_per_device_extras(
     hass: HomeAssistant, zabbix: FakeZabbix
 ):
-    """Stage extras before applying, retain registry IDs, and restore Full import."""
+    """Preview removals and delete excluded entities only after applying."""
     zabbix.hosts.append({"hostid": "900", "name": "Router"})
     zabbix.items[0]["key_"] = "system.cpu.util"
     zabbix.items.append(item("900", hostid="900", key_="router.uptime"))
@@ -957,6 +957,9 @@ async def test_summary_previews_removals_and_keeps_per_device_extras(
     alarm = entity_id(hass, entry, "binary_sensor", "trigger_300")
     registry = entity_registry.async_get(hass)
     registry.async_update_entity(extra_nas, name="My custom log")
+    registry.async_update_entity(
+        removed, hidden_by=entity_registry.RegistryEntryHider.INTEGRATION
+    )
     user_hidden = entity_id(hass, entry, "sensor", "item_201")
     registry.async_update_entity(
         user_hidden, hidden_by=entity_registry.RegistryEntryHider.USER
@@ -1010,11 +1013,9 @@ async def test_summary_previews_removals_and_keeps_per_device_extras(
     assert registry.async_get(extra_nas).name == "My custom log"
     assert hass.states.get(extra_router).state == "12.5"
     assert hass.states.get(alarm).state == STATE_ON
-    assert (
-        registry.async_get(removed).hidden_by
-        is entity_registry.RegistryEntryHider.INTEGRATION
-    )
-    assert hass.states.get(removed).state == STATE_UNAVAILABLE
+    assert registry.async_get(removed) is None
+    assert registry.async_get(user_hidden) is None
+    assert hass.states.get(removed) is None
 
     result = await options.async_init(entry.entry_id)
     result = await options.async_configure(result["flow_id"], {})
@@ -1213,11 +1214,8 @@ async def test_manual_import_setup_and_management(
     await options.async_configure(result["flow_id"], {"preview_action": "apply"})
     await hass.async_block_till_done()
     registry = entity_registry.async_get(hass)
-    assert hass.states.get(reading).state == STATE_UNAVAILABLE
-    assert (
-        registry.async_get(reading).hidden_by
-        is entity_registry.RegistryEntryHider.INTEGRATION
-    )
+    assert hass.states.get(reading) is None
+    assert registry.async_get(reading) is None
 
     result = await manage("summary")
     result = await choose(options, result, "100", ["item_202"])
@@ -1233,6 +1231,43 @@ async def test_manual_import_setup_and_management(
     assert hass.states.get(reading).state == "12.5"
     assert registry.async_get(reading).hidden_by is None
     assert entry.options["summary_extras"] == {"100": ["item_202"]}
+
+
+async def test_import_removals_wait_for_successful_reload(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Retry confirmed cleanup after an outage during the options reload."""
+    entry = (await configure(hass))["result"]
+    reading = entity_id(hass, entry, "sensor", "item_200")
+    alarm = entity_id(hass, entry, "binary_sensor", "trigger_300")
+    poll = entity_id(hass, entry, "sensor", "diagnostic_last_poll")
+    registry = entity_registry.async_get(hass)
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    await options.async_configure(result["flow_id"], {})
+    result = await options.async_configure(
+        result["flow_id"], {"host_ids": [], "import_mode": "full"}
+    )
+    assert result["step_id"] == "preview"
+    assert reading in result["description_placeholders"]["removed_entities"]
+    assert alarm in result["description_placeholders"]["removed_entities"]
+    assert poll not in result["description_placeholders"]["removed_entities"]
+
+    zabbix.offline = True
+    await options.async_configure(result["flow_id"], {"preview_action": "apply"})
+    await hass.async_block_till_done()
+    assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
+    assert registry.async_get(reading) is not None
+    assert registry.async_get(alarm) is not None
+
+    zabbix.offline = False
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get(reading) is None
+    assert registry.async_get(alarm) is None
+    assert registry.async_get(poll) is not None
+    assert hass.states.get(reading) is None
+    assert hass.states.get(alarm) is None
 
 
 async def test_empty_manual_import(hass: HomeAssistant, zabbix: FakeZabbix):

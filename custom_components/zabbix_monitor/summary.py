@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 CONF_IMPORT_MODE = "import_mode"
 CONF_SUMMARY_EXTRAS = "summary_extras"
 CONF_MANUAL_ENTITIES = "manual_entities"
+CONF_PENDING_ENTITY_REMOVALS = "pending_entity_removals"
 MODE_MANUAL = "manual"
 MODE_FULL = "full"
 MODE_SUMMARY = "summary"

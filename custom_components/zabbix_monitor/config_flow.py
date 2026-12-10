@@ -11,7 +11,6 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
-    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlowWithReload,
@@ -46,6 +45,7 @@ from .coordinator import make_client
 from .summary import (
     CONF_IMPORT_MODE,
     CONF_MANUAL_ENTITIES,
+    CONF_PENDING_ENTITY_REMOVALS,
     CONF_SUMMARY_EXTRAS,
     HOST_ENTITY_PREFIXES,
     MODE_FULL,
@@ -105,7 +105,7 @@ class ImportSteps:
         }
 
     def _removed_entity_ids(self, candidate: Snapshot) -> list[str]:
-        """A new integration has no existing entities to exclude."""
+        """A new integration has no existing entities to remove."""
         return []
 
     async def async_step_scope(
@@ -498,7 +498,9 @@ class ZabbixConfigFlow(ImportSteps, ConfigFlow, domain=DOMAIN):
 
 
 class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
-    """Replace import filters while preserving the existing entry and entity IDs."""
+    """Replace import filters and remove entities excluded by the preview."""
+
+    _pending_removals: list[str]
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -522,36 +524,29 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
     def _finish_import(self) -> ConfigFlowResult:
         options = dict(self.config_entry.options)
         options.pop("host_ids", None)
+        options.pop(CONF_PENDING_ENTITY_REMOVALS, None)
+        if self._pending_removals:
+            options[CONF_PENDING_ENTITY_REMOVALS] = self._pending_removals
         return self.async_create_entry(data={**options, **self._import_options()})
 
     def _removed_entity_ids(self, candidate: Snapshot) -> list[str]:
-        """List active registry entities that will leave the import."""
+        """List exclusions in the preview and remember their stable registry IDs."""
         entry = self.config_entry
-        age_limits = entry.options.get("age_limits", {})
-
-        current = (
-            import_entity_keys(entry.runtime_data.data, age_limits)
-            if entry.state is ConfigEntryState.LOADED
-            else None
-        )
-        future = import_entity_keys(candidate, age_limits)
+        future = import_entity_keys(candidate, self._age_limits)
         prefix = f"{entry.entry_id}_"
         registry = entity_registry.async_get(self.hass)
-        removed = []
+        removed = {}
         for entity in entity_registry.async_entries_for_config_entry(
             registry, entry.entry_id
         ):
-            if entity.disabled_by or not entity.unique_id.startswith(prefix):
+            if entity.platform != DOMAIN or not entity.unique_id.startswith(prefix):
                 continue
             key = entity.unique_id.removeprefix(prefix)
             if (
                 key.startswith(HOST_ENTITY_PREFIXES)
-                and (
-                    current is None
-                    or key in current
-                    or (self._mode != MODE_FULL and entity.hidden_by is None)
-                )
                 and key not in future
+                and (candidate.triggers_available or not key.startswith("trigger_"))
             ):
-                removed.append(entity.entity_id)
-        return sorted(removed)
+                removed[entity.unique_id] = entity.entity_id
+        self._pending_removals = sorted(removed)
+        return sorted(removed.values())

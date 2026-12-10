@@ -16,7 +16,11 @@ from yarl import URL
 from .api import Host, Snapshot
 from .const import DOMAIN
 from .coordinator import ZabbixConfigEntry, ZabbixCoordinator
-from .summary import HOST_ENTITY_PREFIXES, import_entity_keys
+from .summary import (
+    CONF_PENDING_ENTITY_REMOVALS,
+    HOST_ENTITY_PREFIXES,
+    import_entity_keys,
+)
 
 
 @callback
@@ -42,6 +46,37 @@ def async_discover_entities[Row](
 
     discover()
     entry.async_on_unload(coordinator.async_add_listener(discover))
+
+
+@callback
+def async_remove_excluded_entities(entry: ZabbixConfigEntry) -> None:
+    """Remove entities confirmed in Configure after the updated entry loads."""
+    pending = entry.options.get(CONF_PENDING_ENTITY_REMOVALS)
+    if not pending:
+        return
+
+    coordinator = entry.runtime_data
+    current = import_entity_keys(coordinator.data, coordinator.age_limits)
+    prefix = f"{entry.entry_id}_"
+    registry = entity_registry.async_get(coordinator.hass)
+    pending = set(pending)
+    for entity in entity_registry.async_entries_for_config_entry(
+        registry, entry.entry_id
+    ):
+        if entity.platform != DOMAIN or entity.unique_id not in pending:
+            continue
+        key = entity.unique_id.removeprefix(prefix)
+        if key in current or (
+            key.startswith("trigger_") and not coordinator.data.triggers_available
+        ):
+            continue
+        if entity.hidden_by is entity_registry.RegistryEntryHider.INTEGRATION:
+            registry.async_update_entity(entity.entity_id, hidden_by=None)
+        registry.async_remove(entity.entity_id)
+
+    options = dict(entry.options)
+    options.pop(CONF_PENDING_ENTITY_REMOVALS)
+    coordinator.hass.config_entries.async_update_entry(entry, options=options)
 
 
 @callback

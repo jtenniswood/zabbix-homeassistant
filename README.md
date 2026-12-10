@@ -38,9 +38,7 @@ Each merge to `main` publishes a numbered release with the install ZIP and relea
 
 ## Manage individual entities
 
-In **Settings → Devices & services → Zabbix Monitor → Configure**, choose your groups and machines, then select **Choose manually** to edit the sensor checklist for each machine. The preview lists existing entities that would stop updating. Changes take effect when you apply the preview.
-
-An excluded entity that was previously imported becomes unavailable. Home Assistant keeps its ID and restores it if you select it again. Each Zabbix connection still has a **Last successful connection** sensor.
+In **Settings → Devices & services → Zabbix Monitor → Configure**, choose your groups and machines, then select **Choose manually** to edit the sensor checklist for each machine. The preview lists the existing entities that Home Assistant will remove from the entity registry when you apply the new selection and the integration reloads successfully. Each Zabbix connection still has a **Last successful connection** sensor.
 
 ## Use a smaller device summary
 
@@ -48,7 +46,7 @@ In **Summary** mode, each monitored host gets up to four recognized readings suc
 
 **Needs attention** turns on for active High or Disaster triggers in the configured import scope. The sensor shows unknown if the token cannot read triggers, or if a serious trigger's state is unknown and no serious problem is currently known.
 
-For an existing installation, go to **Configure** and select **Summary**. Before you apply the change, the preview lists the entity IDs that would stop updating. Add any entities your dashboards or automations depend on as extras. Summary hides excluded entities from default views and stops updating them. Their Home Assistant IDs and any visibility settings you set are kept. Add them back as extras or switch to **Full import** to resume updates. Existing setups keep their current import until you apply a change.
+For an existing installation, go to **Configure** and select **Summary**. Before you apply the change, add any entities your dashboards or automations depend on as extras. You can import a removed entity again by adding it as an extra or switching to **Full import**.
 
 ## Charts, counters, and value maps
 
