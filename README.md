@@ -58,7 +58,7 @@ Common resource percentages use labels such as **CPU usage**, **Disk usage (/)**
 
 Uptime defaults to days with two decimal places (for example, **10.55 d**). You can choose another duration unit in Home Assistant’s entity settings. If an automation used a numeric uptime threshold in seconds, select seconds for that entity or convert the threshold to days.
 
-CPU, disk, memory, and uptime readings have resource icons. Healthy triggers for a single known resource use the same icon, and active problems use the Home Assistant problem icon.
+Trigger labels use sentence case and omit a leading host name on the host’s device. CPU, disk, memory, and uptime readings have resource icons. Healthy triggers for a single known resource use the same icon, and active problems use the Home Assistant problem icon.
 
 Zabbix value maps add a `zabbix_display_value` attribute. For example, a UPS status of `1` might have the display value **On battery**. Use the original sensor value or the display attribute in automations.
 

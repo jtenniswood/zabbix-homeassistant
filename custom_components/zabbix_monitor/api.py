@@ -13,7 +13,7 @@ from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from yarl import URL
 
-from .metadata import ValueMapping, mapped_label, sensor_name
+from .metadata import ValueMapping, mapped_label, sensor_name, trigger_name
 from .summary import EntitySelection
 
 ENDPOINT = "api_jsonrpc.php"
@@ -122,6 +122,7 @@ class Host:
 
     id: str
     name: str
+    technical_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -238,13 +239,16 @@ class ZabbixClient:
         rows = await self.async_rows(
             "host.get",
             {
-                "output": ["hostid", "name"],
+                "output": ["hostid", "name", "host"],
                 "monitored_hosts": True,
                 **scope.host_filters,
             },
         )
         try:
-            return {row["hostid"]: Host(row["hostid"], row["name"]) for row in rows}
+            return {
+                row["hostid"]: Host(row["hostid"], row["name"], row.get("host", ""))
+                for row in rows
+            }
         except (KeyError, TypeError) as err:
             raise ZabbixError("Unexpected host in the Zabbix API response") from err
 
@@ -445,7 +449,16 @@ class ZabbixClient:
                 trigger = Trigger(
                     id=row["triggerid"],
                     host_ids=host_ids,
-                    name=row["description"],
+                    name=trigger_name(
+                        row["description"],
+                        (
+                            name
+                            for host_id in host_ids
+                            for name in (
+                                hosts[host_id].name, hosts[host_id].technical_name
+                            )
+                        ),
+                    ),
                     severity=int(row["priority"]),
                     is_problem=str(row["value"]) == "1"
                     if str(row["state"]) == "0"

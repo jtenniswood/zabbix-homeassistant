@@ -759,6 +759,44 @@ async def test_resource_percentage_names(hass: HomeAssistant, zabbix: FakeZabbix
     assert registry.async_get(sensors[1]).name == "Root storage"
 
 
+async def test_trigger_labels(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Apply sentence case to existing labels and preserve user overrides."""
+    zabbix.hosts[0]["host"] = "hermes"
+    labels = [
+        ("hermes: CPU Utilisation Over 90%", "CPU utilisation over 90%"),
+        ("Office NAS: memory Available under 10%", "Memory available under 10%"),
+        (
+            "{HOST.NAME1}: Root Disk /Data Utilisation Over 90%",
+            "Root disk /Data utilisation over 90%",
+        ),
+        ("Linux: PostgreSQL Connection Lost", "Linux: PostgreSQL connection lost"),
+        ("Disk C: Space Low", "Disk C: space low"),
+    ]
+    zabbix.triggers = [
+        {**zabbix.triggers[0], "triggerid": str(i), "description": description}
+        for i, (description, _) in enumerate(labels, 300)
+    ]
+    with patch(
+        "custom_components.zabbix_monitor.api.trigger_name",
+        side_effect=lambda description, host_names: description,
+    ):
+        entry = (await configure(hass))["result"]
+    ids = [
+        entity_id(hass, entry, "binary_sensor", f"trigger_{i}")
+        for i in range(300, 300 + len(labels))
+    ]
+    registry = entity_registry.async_get(hass)
+    registry.async_update_entity(ids[1], name="My memory warning")
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    for entity, (_, expected) in zip(ids, labels, strict=True):
+        assert registry.async_get(entity).original_name == expected
+        assert hass.states.get(entity).state == STATE_ON
+    assert registry.async_get(ids[1]).name == "My memory warning"
+
+
 async def test_resource_icons(hass: HomeAssistant, zabbix: FakeZabbix):
     """Show resource icons and let Home Assistant signal active problems."""
     keys_and_icons = {

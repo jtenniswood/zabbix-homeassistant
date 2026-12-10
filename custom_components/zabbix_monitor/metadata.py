@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
@@ -36,6 +37,8 @@ DEVICE_CLASSES = {
 }
 DATA_SIZE_MEASUREMENTS = ("vfs.fs.size[", "vm.memory.size[")
 STATE_CLASS_TAG = "ha_state_class"
+HOST_MACRO = re.compile(r"\{HOST\.(?:HOST|NAME)[1-9]?\}", re.IGNORECASE)
+LABEL_WORD = re.compile(r"(?<![\w./{-])[^\W\d_]+(?![\w./}-])")
 RESOURCE_PERCENTAGE_NAMES = {
     "system.cpu.util": "CPU usage",
     "vm.memory.util": "Memory usage",
@@ -61,6 +64,25 @@ SUFFIXES = {
     "d": 86400,
     "w": 604800,
 }
+
+
+def trigger_name(description: str, host_names: Iterable[str]) -> str:
+    """Drop a redundant host prefix and use sentence case for the display label."""
+    label = description.strip()
+    prefix, _, remainder = label.partition(":")
+    prefix = prefix.rstrip().casefold()
+    if prefix and remainder.strip() and (
+        HOST_MACRO.fullmatch(prefix)
+        or any(prefix == name.casefold() for name in host_names)
+    ):
+        label = remainder.lstrip()
+    label = label[:1].upper() + label[1:]
+    return LABEL_WORD.sub(
+        lambda word: word[0].lower()
+        if word.start() and len(word[0]) > 1 and word[0].istitle()
+        else word[0],
+        label,
+    )
 
 
 def sensor_name(name: str, key: str, unit: str | None) -> str:
