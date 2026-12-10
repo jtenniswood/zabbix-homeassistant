@@ -51,7 +51,12 @@ RESOURCE_ICONS = (
     (("vfs.fs.", "vfs.dev."), "mdi:harddisk"),
     (("vm.memory.",), "mdi:memory"),
 )
-FILESYSTEM_SPACE_KEYS = {"vfs.fs.size", "vfs.fs.dependent.size", "vfs.fs.dependent"}
+FILESYSTEM_SPACE_KEYS = {
+    "vfs.fs.size",
+    "vfs.fs.dependent.size",
+    "vfs.fs.dependent",
+    "vmware.vm.vfs.fs.size",
+}
 FILESYSTEM_INODE_KEYS = {"vfs.fs.inode", "vfs.fs.dependent.inode"}
 DATASTORE_KEYS = {"vmware.hv.datastore.size", "vmware.datastore.size"}
 CAPACITY_SCOPE_SIZES = {
@@ -60,7 +65,15 @@ CAPACITY_SCOPE_SIZES = {
     "system.swap.size": 1,
     "vmware.datastore.size": 2,
     "vmware.hv.datastore.size": 3,
+    "vmware.vm.vfs.fs.size": 3,
 }
+VMWARE_MEMORY_KEYS = {
+    "vmware.hv.memory.used": ("vmware.hv.memory", "used"),
+    "vmware.hv.hw.memory": ("vmware.hv.memory", "total"),
+    "vmware.vm.memory.size.usage.guest": ("vmware.vm.memory", "used"),
+    "vmware.vm.memory.size": ("vmware.vm.memory", "total"),
+}
+MEMORY_CAPACITY_KEYS = {"vm.memory.size", "vmware.hv.memory", "vmware.vm.memory"}
 PARAMETER_SEPARATOR = re.compile(r',(?=(?:[^"]*"[^"]*")*[^"]*$)')
 NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[KMGTsmhdw]?"
 RANGE = re.compile(rf"^({NUMBER})(?:\s*-\s*({NUMBER}))?$")
@@ -99,12 +112,19 @@ def trigger_name(description: str, host_names: Iterable[str]) -> str:
 def capacity_key(key: str) -> tuple[str, tuple[str, ...], str] | None:
     """Split a known capacity item into its key, resource parameters and mode."""
     stem, _, params = key.partition("[")
-    if stem not in CAPACITY_SCOPE_SIZES:
+    if stem == "vm.memory.util":
+        return "vm.memory.size", (), "pused"
+    if stem not in CAPACITY_SCOPE_SIZES and stem not in VMWARE_MEMORY_KEYS:
         return None
     parameters = tuple(
         part.strip().strip('"')
         for part in PARAMETER_SEPARATOR.split(params.removesuffix("]"))
     )
+    if stem in VMWARE_MEMORY_KEYS:
+        if len(parameters) != 2 or not all(parameters):
+            return None
+        resource, mode = VMWARE_MEMORY_KEYS[stem]
+        return resource, parameters, mode
     scope_size = CAPACITY_SCOPE_SIZES[stem]
     scope = parameters[:scope_size]
     mode = parameters[scope_size] if len(parameters) > scope_size else ""
@@ -132,7 +152,7 @@ def inverts_percentage(key: str, unit: str | None) -> bool:
 
 def capacity_name(stem: str, scope: tuple[str, ...], percentage: bool) -> str:
     """Label a used capacity reading while keeping the volume or device visible."""
-    if stem == "vm.memory.size":
+    if stem in MEMORY_CAPACITY_KEYS:
         return "Memory usage" if percentage else "Memory used"
     if stem == "system.swap.size":
         label = "Swap usage" if percentage else "Swap used"

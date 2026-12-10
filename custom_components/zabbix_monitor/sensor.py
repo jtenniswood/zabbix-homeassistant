@@ -22,6 +22,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import Host, Item
+from .capacity import PAIRED_CAPACITY_KEYS
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
 from .metadata import (
@@ -88,10 +89,9 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         super().__init__(entry, host, "item", item.id, item.name)
         self._item_id = item.id
         selection = self.coordinator.selection
+        self._summary = selection is not None and selection.include_summary
         self._proxmox_summary = (
-            selection is not None
-            and selection.include_summary
-            and summary_name(item.key) is not None
+            self._summary and summary_name(item.key, item.name) is not None
         )
         self._attr_icon = item_icon(item.key)
 
@@ -127,10 +127,9 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
 
     @property
     def suggested_display_precision(self) -> int | None:
-        """Use whole percentages and two decimals for uptime and Proxmox capacity."""
+        """Use whole percentages and two decimals for uptime and capacity in Summary."""
         if self.device_class == SensorDeviceClass.DURATION or (
-            self._proxmox_summary
-            and self.native_unit_of_measurement == UnitOfInformation.BYTES
+            self._summary and self.suggested_unit_of_measurement is not None
         ):
             return 2
         return 0 if self.native_unit_of_measurement == PERCENTAGE else None
@@ -140,18 +139,14 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         """Choose practical display units for time and capacity."""
         if self.device_class == SensorDeviceClass.DURATION:
             return UnitOfTime.DAYS
-        if (
-            self._proxmox_summary
-            and (item := self._item) is not None
-            and self.native_unit_of_measurement == UnitOfInformation.BYTES
-        ):
-            if item.key == "proxmox_ve.cluster.storage.used":
-                return UnitOfInformation.TERABYTES
-            return UnitOfInformation.GIGABYTES
-        if (
-            (item := self._item) is not None
-            and item.key.partition("[")[0] in FILESYSTEM_SPACE_KEYS
-            and self.native_unit_of_measurement == UnitOfInformation.BYTES
+        if (item := self._item) is None or item.unit != UnitOfInformation.BYTES:
+            return None
+        if self._proxmox_summary and item.key == "proxmox_ve.cluster.storage.used":
+            return UnitOfInformation.TERABYTES
+        capacity = capacity_key(item.key)
+        display_in_gb = PAIRED_CAPACITY_KEYS if self._summary else FILESYSTEM_SPACE_KEYS
+        if self._proxmox_summary or (
+            capacity is not None and capacity[0] in display_in_gb
         ):
             return UnitOfInformation.GIGABYTES
         return None

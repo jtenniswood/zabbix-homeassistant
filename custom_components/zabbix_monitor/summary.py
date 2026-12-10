@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import PERCENTAGE
 
-from .capacity import capacity_totals
+from .capacity import capacity_pairs, capacity_totals
 from .metadata import capacity_key, cpu_mode
 from .proxmox import is_summary_input, summary_name
 
@@ -26,7 +26,6 @@ MODE_SUMMARY = "summary"
 MAX_KEY_READINGS = 4
 SERIOUS_SEVERITY = 4
 HOST_ENTITY_PREFIXES = ("item_", "trigger_", "stale_", "attention_")
-DERIVED_MEMORY_ITEM_PREFIX = "memory_available_percent_"
 
 
 def import_entity_keys(snapshot: Snapshot, age_limits: Mapping[str, float]) -> set[str]:
@@ -62,6 +61,7 @@ KEY_READINGS = (
             "vm.memory.size[used]",
             "vm.memory.size[free]",
             "vmware.hv.memory.used",
+            "vmware.vm.memory.size.usage.guest",
         ),
     ),
     (
@@ -72,6 +72,7 @@ KEY_READINGS = (
             "vfs.fs.dependent",
             "vmware.hv.datastore.size",
             "vmware.datastore.size",
+            "vmware.vm.vfs.fs.size",
         ),
     ),
     ("swap", ("system.swap.size",)),
@@ -109,28 +110,10 @@ def _preference(item: Item, has_total: bool) -> tuple[int, str, int] | None:
                     if mode not in {"pused", "pfree", "used", "free"}:
                         return None
                     preference = ("pused", "pfree", "used", "free").index(mode)
-                    if kind == "storage" and scope not in {("/",), ("c:",)}:
+                    if kind == "storage" and scope[-1] not in {"/", "c:"}:
                         preference += 4
             return priority, kind, preference
     return None
-
-
-def _memory_percentage(used: Item, total: Item) -> Item:
-    """Keep the derived entity ID used by earlier versions of the integration."""
-    value = None
-    if isinstance(used.value, (int, float)) and isinstance(total.value, (int, float)):
-        value = used.value / total.value * 100
-    return replace(
-        used,
-        id=f"{DERIVED_MEMORY_ITEM_PREFIX}{used.id}",
-        name="Memory usage",
-        unit=PERCENTAGE,
-        value_type="0",
-        tags=(),
-        mappings=(),
-        display_value=None,
-        value=value,
-    )
 
 
 @dataclass(frozen=True)
@@ -160,7 +143,7 @@ class EntitySelection:
         for item in items.values():
             if item.key.casefold() == "zabbix[host,agent,available]":
                 continue
-            if summary_name(item.key) is not None:
+            if summary_name(item.key, item.name) is not None:
                 selected.add(item.id)
                 continue
             if ("ha_summary", "yes") in item.tags:
@@ -183,6 +166,12 @@ class EntitySelection:
         """Select the items used for Summary and the explicitly chosen extras."""
         totals = capacity_totals(inventory, inventory) if self.include_summary else {}
         required = self._default_item_ids(inventory, totals)
+        for pair in capacity_pairs(inventory, required, totals):
+            required.update(
+                item.id
+                for item in (pair.amount, pair.percentage, pair.total)
+                if item is not None
+            )
         extras = self._chosen_ids("item")
         return {
             item.id: item
@@ -200,31 +189,21 @@ class EntitySelection:
             else {}
         )
         defaults = self._default_item_ids(snapshot.items, totals)
-        memory_sources = {
-            item_id: totals[item_id]
-            for item_id in defaults & totals.keys()
-            if snapshot.items[item_id].key.startswith("vm.memory.size[")
-            and ("ha_summary", "yes") not in snapshot.items[item_id].tags
-        }
-        raw_defaults = defaults - memory_sources.keys()
         item_extras = self._chosen_ids("item")
         items = {
             item.id: item
             for item in snapshot.items.values()
-            if item.id in raw_defaults or item.id in item_extras.get(item.host_id, ())
+            if item.id in defaults or item.id in item_extras.get(item.host_id, ())
         }
         if self.include_summary:
             items = {
                 item_id: replace(item, name=name)
-                if (name := summary_name(item.key)) is not None
+                if (name := summary_name(item.key, item.name)) is not None
                 else item
                 for item_id, item in items.items()
             }
-        for source_id, total_id in memory_sources.items():
-            reading = _memory_percentage(
-                snapshot.items[source_id], snapshot.items[total_id]
-            )
-            items[reading.id] = reading
+        for pair in capacity_pairs(snapshot.items, defaults, totals):
+            items.update(pair.readings())
 
         extras = self._chosen_ids("trigger")
         triggers = {

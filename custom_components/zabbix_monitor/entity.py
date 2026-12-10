@@ -14,11 +14,11 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from yarl import URL
 
 from .api import Host, Snapshot
+from .capacity import DERIVED_CAPACITY_ITEM_PREFIXES
 from .const import CONF_PENDING_DEVICE_REMOVALS, DOMAIN
 from .coordinator import ZabbixConfigEntry, ZabbixCoordinator
 from .summary import (
     CONF_PENDING_ENTITY_REMOVALS,
-    DERIVED_MEMORY_ITEM_PREFIX,
     HOST_ENTITY_PREFIXES,
     import_entity_keys,
 )
@@ -156,7 +156,8 @@ def async_watch_import_visibility(entry: ZabbixConfigEntry) -> None:
                     registry.async_update_entity(entity.entity_id, hidden_by=None)
             elif (
                 coordinator.selection is not None
-                or key.startswith(("attention_", f"item_{DERIVED_MEMORY_ITEM_PREFIX}"))
+                or key.startswith("attention_")
+                or key.removeprefix("item_").startswith(DERIVED_CAPACITY_ITEM_PREFIXES)
             ) and entity.hidden_by is None:
                 registry.async_update_entity(
                     entity.entity_id,

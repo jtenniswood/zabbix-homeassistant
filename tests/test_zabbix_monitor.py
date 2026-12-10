@@ -1237,7 +1237,7 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     result = await flow.async_configure(result["flow_id"], {"import_mode": "summary"})
     assert result["step_id"] == "preview"
     assert result["description_placeholders"]["attention"] == "2"
-    assert result["description_placeholders"]["numeric"] == "6"
+    assert result["description_placeholders"]["numeric"] == "7"
     assert result["description_placeholders"]["text"] == "1"
     assert result["description_placeholders"]["triggers"] == "0"
     result = await flow.async_configure(result["flow_id"], {})
@@ -1250,6 +1250,7 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
         "203",
         "204",
         "206",
+        "capacity_used_percent_203",
         "900",
         "901",
         "902",
@@ -1259,6 +1260,8 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     assert float(hass.states.get(cpu).state) == 5
     assert hass.states.get(disk).attributes["unit_of_measurement"] == "GB"
     assert float(hass.states.get(disk).state) == 1
+    disk_pct = entity_id(hass, entry, "sensor", "item_capacity_used_percent_203")
+    assert float(hass.states.get(disk_pct).state) == 25
     assert entity_id(hass, entry, "binary_sensor", "trigger_300") is None
     nas_health = entity_id(hass, entry, "binary_sensor", "attention_100")
     router_health = entity_id(hass, entry, "binary_sensor", "attention_900")
@@ -1280,7 +1283,7 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     [polled] = [
         params["itemids"] for method, params in zabbix.calls if method == "item.get"
     ]
-    assert set(polled) == set(entry.runtime_data.data.items) | {"207"}
+    assert set(polled) == {"200", "203", "204", "206", "207", "900", "901", "902"}
 
     zabbix.denied_method = "trigger.get"
     await entry.runtime_data.async_refresh()
@@ -1380,6 +1383,82 @@ async def test_summary_prioritizes_hypervisor_health_and_resources(
     assert hass.states.get(health_id).state == STATE_ON
 
 
+async def test_summary_pairs_vmware_capacity_for_the_same_guest_and_volume(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Pair guest memory and filesystem readings without matching another resource."""
+    readings = (
+        ("vmware.vm.memory.size.usage.guest[url,guest]", "B", 3_000_000_000),
+        ("vmware.vm.memory.size[url,guest]", "B", 8_000_000_000),
+        ("vmware.vm.vfs.fs.size[url,guest,/,pfree]", "%", 75),
+        ("vmware.vm.vfs.fs.size[url,guest,/,total]", "B", 40_000_000_000),
+        ("vmware.vm.vfs.fs.size[url,guest,/data,used]", "B", 99_000_000_000),
+        ("vmware.vm.vfs.fs.size[url,other,/,used]", "B", 99_000_000_000),
+        ("vmware.vm.memory.size[url,other]", "B", 16_000_000_000),
+    )
+    zabbix.items = [
+        item(str(index), key_=key, units=unit, lastvalue=str(value))
+        for index, (key, unit, value) in enumerate(readings, 200)
+    ]
+
+    entry = (await configure(hass, mode="summary"))["result"]
+    expected = {
+        "200": ("Memory used", "GB", 3),
+        "capacity_used_percent_200": ("Memory usage", "%", 37.5),
+        "202": ("Disk usage (/)", "%", 25),
+        "capacity_used_amount_202": ("Disk space used (/)", "GB", 10),
+    }
+    assert entry.runtime_data.data.items.keys() == expected.keys()
+    for item_id, (name, unit, value) in expected.items():
+        state = hass.states.get(entity_id(hass, entry, "sensor", f"item_{item_id}"))
+        assert state.attributes["friendly_name"].endswith(name)
+        assert state.attributes["unit_of_measurement"] == unit
+        assert float(state.state) == value
+
+    zabbix.items[3]["state"] = "1"
+    await entry.runtime_data.async_refresh()
+    amount = entity_id(hass, entry, "sensor", "item_capacity_used_amount_202")
+    assert hass.states.get(amount).state == STATE_UNKNOWN
+    zabbix.items.pop(3)
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(amount).state == STATE_UNKNOWN
+    assert "capacity_used_amount_202" in entry.runtime_data.data.items
+
+
+async def test_proxmox_summary_pairs_guest_capacity(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Show native guest pairs and derive legacy percentages where sizes exist."""
+    readings = (
+        ("proxmox_ve.node.qemu.memory.usage[node/pve-a,100]", "B", 4_000_000_000),
+        ("proxmox_ve.node.qemu.memory.utilization[node/pve-a,100]", "%", 50),
+        ("proxmox_ve.node.lxc.disk.usage[node/pve-a,101]", "B", 12_000_000_000),
+        ("proxmox_ve.node.lxc.disk.utilization[node/pve-a,101]", "%", 30),
+        ("proxmox.qemu.mem[qemu/102]", "B", 2_000_000_000),
+        ("proxmox.qemu.maxmem[qemu/102]", "B", 8_000_000_000),
+        ("proxmox.qemu.diskread[qemu/102]", "Bps", 500),
+    )
+    zabbix.items = [
+        item(str(index), key_=key, units=unit, lastvalue=str(value))
+        for index, (key, unit, value) in enumerate(readings, 200)
+    ]
+    entry = (await configure(hass, mode="summary"))["result"]
+    expected = {
+        "200": ("pve-a VM 100 RAM used", "GB", 4),
+        "201": ("pve-a VM 100 RAM usage", "%", 50),
+        "202": ("pve-a LXC 101 disk used", "GB", 12),
+        "203": ("pve-a LXC 101 disk usage", "%", 30),
+        "204": ("VM 102 RAM used", "GB", 2),
+        "100_zabbix_monitor.proxmox.guest_percent.proxmox.qemu.mem[qemu/102]": (
+            "VM 102 RAM usage", "%", 25,
+        ),
+    }
+    assert entry.runtime_data.data.items.keys() == expected.keys()
+    for item_id, (name, unit, value) in expected.items():
+        state = hass.states.get(entity_id(hass, entry, "sensor", f"item_{item_id}"))
+        assert state.attributes["friendly_name"].endswith(name)
+        assert state.attributes["unit_of_measurement"] == unit
+        assert float(state.state) == value
+
+
 @pytest.mark.parametrize("mode", ["summary", "full"])
 async def test_legacy_proxmox_node_and_cluster_utilization(
     hass: HomeAssistant, zabbix: FakeZabbix, mode: str
@@ -1429,6 +1508,7 @@ async def test_legacy_proxmox_node_and_cluster_utilization(
     expected = {
         "cluster.cpu": 30,
         "cluster.memory": 42.5,
+        "cluster.memory.used": 1700,
         "memory[pve-a]": 80,
         "memory[pve-b]": 30,
         "root[pve-a]": 40,
@@ -1441,7 +1521,12 @@ async def test_legacy_proxmox_node_and_cluster_utilization(
         reading = readings[f"zabbix_monitor.proxmox.{key}"]
         assert reading.value == value
         sensor_id = entity_id(hass, entry, "sensor", f"item_{reading.id}")
-        assert float(hass.states.get(sensor_id).state) == value
+        display_value = (
+            value / 1_000_000_000
+            if key == "cluster.memory.used" and mode == "summary"
+            else value
+        )
+        assert float(hass.states.get(sensor_id).state) == pytest.approx(display_value)
         aggregate_ids[key] = sensor_id
     if mode == "full":
         assert (
@@ -1583,8 +1668,8 @@ async def test_summary_derives_mac_memory_percentage(
         item("200", key_="vm.memory.size[available]", units="B", lastvalue="401"),
         item("201", key_="vm.memory.size[total]", units="B", lastvalue="1000"),
         item("202", hostid="900", key_="vm.memory.size[pavailable]", lastvalue="40.1"),
-        item("203", hostid="900", key_="vm.memory.size[available]", units="B"),
-        item("204", hostid="900", key_="vm.memory.size[total]", units="B"),
+        item("203", hostid="900", key_="vm.memory.size[available]", units="B", lastvalue="401"),
+        item("204", hostid="900", key_="vm.memory.size[total]", units="B", lastvalue="1000"),
     ]
 
     entry = (await configure(hass, mode="summary"))["result"]
@@ -1596,14 +1681,19 @@ async def test_summary_derives_mac_memory_percentage(
         assert state.attributes["unit_of_measurement"] == "%"
         assert float(state.state) == pytest.approx(59.9)
         assert async_rounded_state(hass, sensor_id, state) == "60"
-    assert entity_id(hass, entry, "sensor", "item_200") is None
+    for item_id in ("200", "203"):
+        amount = entity_id(hass, entry, "sensor", f"item_{item_id}")
+        state = hass.states.get(amount)
+        assert state.attributes["friendly_name"].endswith("Memory used")
+        assert state.attributes["unit_of_measurement"] == "GB"
+        assert float(state.state) == pytest.approx(599 / 1_000_000_000)
     assert entity_id(hass, entry, "sensor", "item_201") is None
     [polled] = [
         params["itemids"]
         for method, params in zabbix.calls
         if method == "item.get" and "itemids" in params
     ]
-    assert set(polled) == {"200", "201", "202"}
+    assert set(polled) == {"200", "201", "202", "203", "204"}
 
     zabbix.items[1]["lastvalue"] = "0"
     await entry.runtime_data.async_refresh()
@@ -1618,8 +1708,8 @@ async def test_summary_derives_mac_memory_percentage(
         registry.async_get(mac).hidden_by is entity_registry.RegistryEntryHider.INTEGRATION
     )
     raw = entity_id(hass, entry, "sensor", "item_200")
-    assert hass.states.get(raw).attributes["unit_of_measurement"] == "B"
-    assert float(hass.states.get(raw).state) == 99
+    assert hass.states.get(raw).attributes["unit_of_measurement"] == "GB"
+    assert float(hass.states.get(raw).state) == pytest.approx(99 / 1_000_000_000)
 
 
 async def test_summary_previews_removals_and_keeps_per_device_extras(
