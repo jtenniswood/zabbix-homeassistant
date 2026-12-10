@@ -1281,6 +1281,56 @@ async def test_summary_prioritizes_hypervisor_health_and_resources(
     assert hass.states.get(health_id).state == STATE_ON
 
 
+async def test_summary_derives_mac_memory_percentage(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Use macOS memory sizes to match the Linux percentage in Summary."""
+    zabbix.hosts = [
+        {"hostid": "100", "name": "Mac"},
+        {"hostid": "900", "name": "Linux"},
+    ]
+    zabbix.items = [
+        item("200", key_="vm.memory.size[available]", units="B", lastvalue="401"),
+        item("201", key_="vm.memory.size[total]", units="B", lastvalue="1000"),
+        item("202", hostid="900", key_="vm.memory.size[pavailable]", lastvalue="40.1"),
+        item("203", hostid="900", key_="vm.memory.size[available]", units="B"),
+        item("204", hostid="900", key_="vm.memory.size[total]", units="B"),
+    ]
+
+    entry = (await configure(hass, mode="summary"))["result"]
+    mac = entity_id(hass, entry, "sensor", "item_memory_available_percent_200")
+    linux = entity_id(hass, entry, "sensor", "item_202")
+    for sensor_id in (mac, linux):
+        state = hass.states.get(sensor_id)
+        assert state.attributes["friendly_name"].endswith("Memory available")
+        assert state.attributes["unit_of_measurement"] == "%"
+        assert float(state.state) == pytest.approx(40.1)
+        assert async_rounded_state(hass, sensor_id, state) == "40"
+    assert entity_id(hass, entry, "sensor", "item_200") is None
+    assert entity_id(hass, entry, "sensor", "item_201") is None
+    [polled] = [
+        params["itemids"]
+        for method, params in zabbix.calls
+        if method == "item.get" and "itemids" in params
+    ]
+    assert set(polled) == {"200", "201", "202"}
+
+    zabbix.items[1]["lastvalue"] = "0"
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(mac).state == STATE_UNKNOWN
+    zabbix.items[1]["lastvalue"] = "500"
+    await entry.runtime_data.async_refresh()
+    assert float(hass.states.get(mac).state) == pytest.approx(80.2)
+
+    await load_saved_options(hass, entry, import_mode="full")
+    registry = entity_registry.async_get(hass)
+    assert (
+        registry.async_get(mac).hidden_by is entity_registry.RegistryEntryHider.INTEGRATION
+    )
+    raw = entity_id(hass, entry, "sensor", "item_200")
+    assert hass.states.get(raw).attributes["unit_of_measurement"] == "B"
+
+
 async def test_summary_previews_removals_and_keeps_per_device_extras(
     hass: HomeAssistant, zabbix: FakeZabbix
 ):
