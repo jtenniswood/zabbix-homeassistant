@@ -43,11 +43,13 @@ from .const import DOMAIN
 from .coordinator import make_client
 from .summary import (
     CONF_IMPORT_MODE,
+    CONF_MANUAL_ENTITIES,
     CONF_SUMMARY_EXTRAS,
     HOST_ENTITY_PREFIXES,
     MODE_FULL,
+    MODE_MANUAL,
     MODE_SUMMARY,
-    SummarySelection,
+    EntitySelection,
     import_entity_keys,
 )
 
@@ -70,8 +72,9 @@ class ImportSteps:
     _client: ZabbixClient
     _groups: dict[str, str] | None
     _scope = ImportScope()
-    _mode = MODE_SUMMARY
+    _mode = MODE_MANUAL
     _extras: dict[str, list[str]]
+    _manual: dict[str, list[str]]
     _preview: Snapshot
     _extra_host: str
 
@@ -80,6 +83,30 @@ class ImportSteps:
             **self._scope.as_options(),
             CONF_IMPORT_MODE: self._mode,
             CONF_SUMMARY_EXTRAS: self._extras,
+            CONF_MANUAL_ENTITIES: self._manual,
+        }
+
+    @property
+    def _choices(self) -> dict[str, list[str]]:
+        return self._manual if self._mode == MODE_MANUAL else self._extras
+
+    def _device_choices(self) -> dict[str, str]:
+        """List eligible devices and keep saved manual choices editable by ID."""
+        if self._mode == MODE_MANUAL:
+            host_ids = set(self._manual)
+            host_ids.update(item.host_id for item in self._preview.items.values())
+            host_ids.update(
+                trigger.host_ids[0] for trigger in self._preview.triggers.values()
+            )
+        elif self._preview.tagged_hosts is not None:
+            host_ids = self._preview.tagged_hosts
+        else:
+            host_ids = self._preview.hosts.keys()
+        return {
+            host_id: self._preview.hosts[host_id].name
+            if host_id in self._preview.hosts
+            else host_id
+            for host_id in host_ids
         }
 
     def _removed_entity_ids(self, candidate: Snapshot) -> list[str]:
@@ -107,7 +134,7 @@ class ImportSteps:
         fields = {
             vol.Required(CONF_IMPORT_MODE, default=self._mode): SelectSelector(
                 SelectSelectorConfig(
-                    options=[MODE_SUMMARY, MODE_FULL],
+                    options=[MODE_MANUAL, MODE_SUMMARY, MODE_FULL],
                     mode=SelectSelectorMode.DROPDOWN,
                     translation_key="import_mode",
                 )
@@ -143,26 +170,21 @@ class ImportSteps:
     ) -> ConfigFlowResult:
         """Confirm the import or go back to edit the filters."""
         actions = ["apply", "edit_filters"]
-        can_choose_extras = (
-            self._preview.hosts
-            if self._preview.tagged_hosts is None
-            else self._preview.tagged_hosts
-        )
-        if self._mode == MODE_SUMMARY and can_choose_extras:
-            actions.insert(1, "choose_extras")
+        default_action = "apply"
+        if self._mode != MODE_FULL and self._device_choices():
+            actions.insert(0, "choose_entities")
+            if self._mode == MODE_MANUAL and not self._manual:
+                default_action = "choose_entities"
         if user_input is not None:
             action = user_input["preview_action"]
             if action == "edit_filters":
                 return await self.async_step_scope()
-            if action == "choose_extras":
+            if action == "choose_entities":
                 return await self.async_step_extra_device()
             return self._finish_import()
 
-        candidate = (
-            SummarySelection(self._extras).project(self._preview)
-            if self._mode == MODE_SUMMARY
-            else self._preview
-        )
+        selection = EntitySelection.from_options(self._import_options())
+        candidate = selection.project(self._preview) if selection else self._preview
         items, triggers = candidate.items, candidate.triggers
         numeric = sum(item.value_type in {"0", "3"} for item in items.values())
         host_ids = {item.host_id for item in items.values()}
@@ -173,7 +195,9 @@ class ImportSteps:
             step_id="preview",
             data_schema=vol.Schema(
                 {
-                    vol.Required("preview_action", default="apply"): SelectSelector(
+                    vol.Required(
+                        "preview_action", default=default_action
+                    ): SelectSelector(
                         SelectSelectorConfig(
                             options=actions,
                             mode=SelectSelectorMode.LIST,
@@ -202,12 +226,7 @@ class ImportSteps:
         if user_input is not None:
             self._extra_host = user_input["host"]
             return await self.async_step_extra_entities()
-        host_ids = self._preview.tagged_hosts
-        hosts = [
-            host
-            for host in self._preview.hosts.values()
-            if host_ids is None or host.id in host_ids
-        ]
+        hosts = self._device_choices()
         return self.async_show_form(
             step_id="extra_device",
             data_schema=vol.Schema(
@@ -216,11 +235,14 @@ class ImportSteps:
                         SelectSelectorConfig(
                             options=[
                                 SelectOptionDict(
-                                    value=host.id, label=f"{host.name} ({host.id})"
+                                    value=host_id,
+                                    label=f"{name} ({host_id})"
+                                    if name != host_id
+                                    else host_id,
                                 )
-                                for host in sorted(
-                                    hosts,
-                                    key=lambda host: (host.name.casefold(), host.id),
+                                for host_id, name in sorted(
+                                    hosts.items(),
+                                    key=lambda host: (host[1].casefold(), host[0]),
                                 )
                             ],
                             mode=SelectSelectorMode.DROPDOWN,
@@ -233,30 +255,37 @@ class ImportSteps:
     async def async_step_extra_entities(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Add selected items or individual triggers to the chosen host's Summary."""
+        """Edit the host selections for the current mode."""
         if user_input is not None:
             if extras := user_input["extra_entities"]:
-                self._extras[self._extra_host] = extras
+                self._choices[self._extra_host] = extras
             else:
-                self._extras.pop(self._extra_host, None)
+                self._choices.pop(self._extra_host, None)
             return await self.async_step_preview()
 
-        host = self._preview.hosts[self._extra_host]
-        saved = self._extras.get(host.id, [])
-        defaults = SummarySelection().default_item_ids(self._preview.items)
+        host_id = self._extra_host
+        host = self._preview.hosts.get(host_id)
+        saved = self._choices.get(host_id, [])
+        defaults = EntitySelection(
+            include_summary=self._mode == MODE_SUMMARY
+        ).default_item_ids(self._preview.items)
         choices = {
             f"item_{item.id}": f"{item.name} ({item.key})"
             for item in self._preview.items.values()
-            if item.host_id == host.id
+            if item.host_id == host_id
             and (item.id not in defaults or f"item_{item.id}" in saved)
         }
         choices.update(
             {
-                f"trigger_{trigger.id}": trigger.name
+                f"trigger_{trigger.id}": f"{trigger.name} (trigger {trigger.id})"
                 for trigger in self._preview.triggers.values()
-                if trigger.host_ids[0] == host.id
+                if trigger.host_ids[0] == host_id
             }
         )
+        if self._mode == MODE_MANUAL:
+            # Keep selections that are temporarily absent or outside the current scope.
+            for key in saved:
+                choices.setdefault(key, key)
         return self.async_show_form(
             step_id="extra_entities",
             data_schema=vol.Schema(
@@ -279,7 +308,7 @@ class ImportSteps:
                     )
                 }
             ),
-            description_placeholders={"host": host.name},
+            description_placeholders={"host": host.name if host else host_id},
         )
 
 
@@ -331,6 +360,7 @@ class ZabbixConfigFlow(ImportSteps, ConfigFlow, domain=DOMAIN):
                         errors["base"] = "cannot_connect"
                     else:
                         self._extras = {}
+                        self._manual = {}
                         self._connection = data
                         self._client = client
                         return await self.async_step_scope()
@@ -407,6 +437,7 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
         self._scope = ImportScope.from_options(options)
         self._mode = options.get(CONF_IMPORT_MODE, MODE_FULL)
         self._extras = dict(options.get(CONF_SUMMARY_EXTRAS, {}))
+        self._manual = dict(options.get(CONF_MANUAL_ENTITIES, {}))
         self._client = make_client(self.hass, self.config_entry.data)
         try:
             await self._client.async_connect()
@@ -446,7 +477,7 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
                 and (
                     current is None
                     or key in current
-                    or (self._mode == MODE_SUMMARY and entity.hidden_by is None)
+                    or (self._mode != MODE_FULL and entity.hidden_by is None)
                 )
                 and key not in future
             ):

@@ -23,7 +23,7 @@
       },
       "scope": {
         "title": "Choose what to import",
-        "description": "Leave these fields blank to import everything your Zabbix token can see. Host groups limit both items and triggers. An item tag also limits triggers to those that use a matching item.",
+        "description": "Choose how Home Assistant creates entities. You can narrow the choices by host group or item tag.",
         "data": {
           "host_groups": "Host groups",
           "tag_name": "Item tag name",
@@ -34,7 +34,7 @@
           "host_groups": "Select one or more groups, or leave blank for all groups.",
           "tag_name": "For example, homeassistant.",
           "tag_value": "Leave blank to match any value for the given tag.",
-          "import_mode": "Summary imports a few key readings and one Needs attention sensor per device. Full import includes every eligible item and trigger."
+          "import_mode": "Choose manually starts with an empty list. Summary picks a few readings and a Needs attention sensor per device. Full import creates every eligible reading and trigger."
         }
       },
       "preview": {
@@ -46,16 +46,16 @@
       },
       "extra_device": {
         "title": "Choose a device",
-        "description": "Choose the device whose Summary you want to customize.",
+        "description": "Select a device to edit its readings and problem triggers.",
         "data": {
           "host": "Device"
         }
       },
       "extra_entities": {
-        "title": "Choose additional entities",
-        "description": "Select extra readings and individual problem sensors for {host}. Submit to return to the preview. A blank selection clears previously selected extras for this device.",
+        "title": "Choose entities",
+        "description": "Select readings and problem triggers for {host}. Clear the list to remove this device’s choices. In Summary mode, these choices are added to the automatic summary.",
         "data": {
-          "extra_entities": "Extra entities"
+          "extra_entities": "Entities"
         }
       }
     },
@@ -77,7 +77,7 @@
     "step": {
       "scope": {
         "title": "Choose what to import",
-        "description": "Leave these fields blank to import everything your Zabbix token can see. Host groups limit both items and triggers. An item tag also limits triggers to those that use a matching item.",
+        "description": "Choose how Home Assistant creates entities. You can narrow the choices by host group or item tag.",
         "data": {
           "host_groups": "Host groups",
           "tag_name": "Item tag name",
@@ -88,12 +88,12 @@
           "host_groups": "Select one or more groups, or leave blank for all groups.",
           "tag_name": "For example, homeassistant.",
           "tag_value": "Leave blank to match any value for the given tag.",
-          "import_mode": "Summary imports a few key readings and one Needs attention sensor per device. Full import includes every eligible item and trigger."
+          "import_mode": "Choose manually starts with an empty list. Summary picks a few readings and a Needs attention sensor per device. Full import creates every eligible reading and trigger."
         }
       },
       "preview": {
         "title": "Review the Zabbix import",
-        "description": "This selection has {hosts} devices, {numeric} numeric sensors, {text} text or log sensors, {triggers} individual problem sensors, and {attention} Needs attention sensors.\n\n**Existing entities excluded by this selection ({removed_count})**\n\n{removed_entities}\n\nSummary hides excluded entities from default views. Their entity IDs are kept. Add an entity as an extra or use Full import if a dashboard or automation needs it.",
+        "description": "This selection has {hosts} devices, {numeric} numeric sensors, {text} text or log sensors, {triggers} individual problem sensors, and {attention} Needs attention sensors.\n\n**Existing entities excluded by this selection ({removed_count})**\n\n{removed_entities}\n\nPreviously imported entities that leave the selection stop updating. Their IDs are kept for dashboards and automations.",
         "data": {
           "preview_action": "Next step"
         }
@@ -101,7 +101,7 @@
       "init": {
         "title": "Configure Zabbix Monitor",
         "menu_options": {
-          "import_scope": "Change import filters",
+          "import_scope": "Manage imported entities",
           "freshness": "Set a reading age limit",
           "incidents": "Configure Zabbix incidents",
           "service_levels": "Configure service availability"
@@ -148,16 +148,16 @@
       },
       "extra_device": {
         "title": "Choose a device",
-        "description": "Choose the device whose Summary you want to customize.",
+        "description": "Select a device to edit its readings and problem triggers.",
         "data": {
           "host": "Device"
         }
       },
       "extra_entities": {
-        "title": "Choose additional entities",
-        "description": "Select extra readings and individual problem sensors for {host}. Submit to return to the preview. A blank selection clears previously selected extras for this device.",
+        "title": "Choose entities",
+        "description": "Select readings and problem triggers for {host}. Clear the list to remove this device’s choices. In Summary mode, these choices are added to the automatic summary.",
         "data": {
-          "extra_entities": "Extra entities"
+          "extra_entities": "Entities"
         }
       }
     },
@@ -177,14 +177,15 @@
     "import_mode": {
       "options": {
         "summary": "Summary",
-        "full": "Full import"
+        "full": "Full import",
+        "manual": "Choose manually"
       }
     },
     "preview_action": {
       "options": {
         "apply": "Apply this selection",
-        "choose_extras": "Choose extra entities for a device",
-        "edit_filters": "Change the import mode or filters"
+        "edit_filters": "Change the import mode or filters",
+        "choose_entities": "Choose entities for a device"
       }
     }
   }

@@ -45,7 +45,7 @@ def async_discover_entities[Row](
 
 
 @callback
-def async_watch_summary_visibility(entry: ZabbixConfigEntry) -> None:
+def async_watch_import_visibility(entry: ZabbixConfigEntry) -> None:
     """Hide excluded registry entries while preserving IDs and user visibility choices."""
     coordinator = entry.runtime_data
     prefix = f"{entry.entry_id}_"
@@ -71,7 +71,7 @@ def async_watch_summary_visibility(entry: ZabbixConfigEntry) -> None:
                 if entity.hidden_by is entity_registry.RegistryEntryHider.INTEGRATION:
                     registry.async_update_entity(entity.entity_id, hidden_by=None)
             elif (
-                coordinator.summary is not None or key.startswith("attention_")
+                coordinator.selection is not None or key.startswith("attention_")
             ) and entity.hidden_by is None:
                 registry.async_update_entity(
                     entity.entity_id,

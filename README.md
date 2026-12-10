@@ -1,6 +1,6 @@
 # Zabbix Monitor for Home Assistant
 
-Bring your Zabbix monitoring into Home Assistant dashboards and automations. **Summary** shows a few key readings and one **Needs attention** sensor per host. **Full import** makes every eligible reading and trigger an entity. Home Assistant refreshes imported readings every minute.
+Bring your Zabbix monitoring into Home Assistant dashboards and automations. **Choose manually** imports just the readings and problem triggers you select. **Summary** shows a few key readings and one **Needs attention** sensor per host. **Full import** makes every eligible reading and trigger an entity. Home Assistant refreshes imported readings every minute.
 
 | Zabbix data | Home Assistant |
 | --- | --- |
@@ -8,7 +8,7 @@ Bring your Zabbix monitoring into Home Assistant dashboards and automations. **S
 | Enabled character, text, log, and JSON items | Sensors with the latest reading. For long readings, the state shows a preview and the full reading is available in the `zabbix_full_value` attribute |
 | Enabled Zabbix triggers | Problem binary sensors. **On** means Zabbix reports a problem. **Off** means the trigger is OK |
 
-New items and triggers appear automatically. Home Assistant marks unsupported items and readings it can no longer retrieve as unavailable. A new item without a sample shows as unknown. A trigger spanning several hosts appears once and lists the visible Zabbix host IDs in its attributes. The integration reads current monitoring data, including web scenario items. Zabbix keeps its historical records, configuration, and binary payloads.
+In manual mode, new items and triggers appear in the picker. You decide which ones become entities. Home Assistant marks unsupported items and readings it can no longer retrieve as unavailable. A new item without a sample shows as unknown. A trigger spanning several hosts appears once and lists the visible Zabbix host IDs in its attributes. The integration reads current monitoring data, including web scenario items. Zabbix keeps its historical records, configuration, and binary payloads.
 
 ## Requirements
 
@@ -23,8 +23,9 @@ New items and triggers appear automatically. Home Assistant marks unsupported it
 1. Download **Zabbix Monitor** and restart Home Assistant when prompted.
 2. Go to **Settings → Devices & services → Add integration** and select **Zabbix Monitor**.
 3. Enter the URL you use to open Zabbix, for example `https://monitoring.example.com/zabbix`. A full URL ending in `api_jsonrpc.php` also works. Enter your API token and keep TLS verification enabled for a trusted HTTPS certificate.
-4. Choose **Summary** or **Full import**. Use host groups or item tags to narrow the selection, then review the entity counts before applying.
-5. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
+4. Keep **Choose manually** to pick individual entities, or choose **Summary** or **Full import**. Optionally narrow the list by host group or item tag.
+5. For a manual import, select **Choose entities for a device** on the preview, pick a host, and check the readings and triggers you want. Repeat for other hosts and select **Apply this selection**. You can also apply an empty list.
+6. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
 
 To change the import later, choose **Configure** on the integration. Host groups select both items and triggers. An item tag also limits triggers to ones that use at least one matching item. The group picker requires `hostgroup.get`. When access to it is unavailable, you can still import all visible hosts or filter by item tag. Home Assistant checks for new hosts and items every five minutes and updates existing readings every minute. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
 
@@ -32,13 +33,19 @@ To change the import later, choose **Configure** on the integration. Host groups
 
 Each merge to `main` publishes a numbered release with the install ZIP and release notes. Marketplace and HACS offer the release when they next check for updates. If you added the repository as a link in Marketplace, connect your GitHub account so Marketplace can check for updates. [Home Assistant release and update guide](https://contributors.home-assistant.io/marketplace/guides/releases/)
 
+## Manage individual entities
+
+In **Settings → Devices & services → Zabbix Monitor → Configure → Manage imported entities**, select **Choose manually**. Open the picker for any device to add or clear readings and triggers. The preview lists existing entities that would stop updating. Changes take effect when you apply the preview.
+
+An excluded entity that was previously imported becomes unavailable. Home Assistant keeps its ID and restores it if you select it again. Each Zabbix connection still has a **Last successful connection** sensor. Incident and service-level entities have their own settings under **Configure**.
+
 ## Use a smaller device summary
 
-New connections start in **Summary** mode. Each monitored host gets up to four recognized readings such as reachability, latency, CPU, free storage, or battery charge when the corresponding items exist. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose extra entities for a device** from the preview to add readings or individual triggers for that host.
+In **Summary** mode, each monitored host gets up to four recognized readings such as reachability, latency, CPU, free storage, or battery charge when the corresponding items exist. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
 
 **Needs attention** turns on for active High or Disaster triggers in the configured import scope. The sensor shows unknown if the token cannot read triggers, or if a serious trigger's state is unknown and no serious problem is currently known.
 
-For an existing installation, go to **Configure → Change import filters** and select **Summary**. Before you apply the change, the preview lists the entity IDs that would stop updating. Add any entities your dashboards or automations depend on as extras. Summary hides excluded entities from default views and stops updating them. Their Home Assistant IDs and any visibility settings you set are kept. Add them back as extras or switch to **Full import** to resume updates. Existing setups keep their current import until you apply a change.
+For an existing installation, go to **Configure → Manage imported entities** and select **Summary**. Before you apply the change, the preview lists the entity IDs that would stop updating. Add any entities your dashboards or automations depend on as extras. Summary hides excluded entities from default views and stops updating them. Their Home Assistant IDs and any visibility settings you set are kept. Add them back as extras or switch to **Full import** to resume updates. Existing setups keep their current import until you apply a change.
 
 ## Charts, counters, and value maps
 
