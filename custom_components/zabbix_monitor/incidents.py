@@ -93,7 +93,7 @@ class IncidentMonitor:
         filters = {"source": 0, "object": 0, **self.scope.groups}
         if self.scope.tag_name:
             if not snapshot.triggers:
-                self.data = ()
+                self.data = () if snapshot.triggers_available else None
                 return
             filters["objectids"] = list(snapshot.triggers)
         try:

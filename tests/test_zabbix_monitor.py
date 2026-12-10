@@ -974,3 +974,74 @@ async def test_summary_honors_item_tag_scope(hass: HomeAssistant, zabbix: FakeZa
         hass.states.get(entity_id(hass, entry, "binary_sensor", "attention_100")).state
         == STATE_ON
     )
+
+
+async def test_tagged_incidents_require_trigger_visibility(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Distinguish an unreadable incident scope from a genuinely empty one."""
+    zabbix.items[0]["tags"] = {"room": "office"}
+    entry = (await configure(hass, scope={"tag_name": "room"}))["result"]
+    zabbix.problems = [incident("400")]
+    await enable_incidents(hass, entry)
+    overview = entity_id(hass, entry, "sensor", "incidents_open")
+    reading = entity_id(hass, entry, "sensor", "item_200")
+    assert hass.states.get(overview).state == "1"
+
+    zabbix.denied_method = "trigger.get"
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(overview).state == STATE_UNAVAILABLE
+    assert hass.states.get(reading).state == "12.5"
+
+    zabbix.denied_method = None
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(overview).state == "1"
+
+    zabbix.triggers.clear()
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(overview).state == "0"
+
+
+async def test_diagnostics_during_setup_retry(hass: HomeAssistant, zabbix: FakeZabbix):
+    """Keep diagnostics downloadable when a connection cannot start."""
+    from custom_components.zabbix_monitor.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    entry = (await configure(hass))["result"]
+    zabbix.offline = True
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
+    data = await async_get_config_entry_diagnostics(hass, entry)
+    assert data["entry_state"] == "setup_retry"
+
+
+@pytest.mark.parametrize("saved", [False, True])
+async def test_freshness_settings_during_setup_retry(
+    hass: HomeAssistant, zabbix: FakeZabbix, saved: bool
+):
+    """Allow a saved age limit to be cleared while Zabbix is offline."""
+    entry = (await configure(hass))["result"]
+    if saved:
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, "age_limits": {"200": 2}}
+        )
+    zabbix.offline = True
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
+
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], {"next_step_id": "freshness"}
+    )
+    if not saved:
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "cannot_load_items"
+        return
+
+    assert result["step_id"] == "freshness"
+    result = await options.async_configure(result["flow_id"], {"item": "200"})
+    await options.async_configure(result["flow_id"], {"hours": 0})
+    await hass.async_block_till_done()
+    assert entry.options["age_limits"] == {}

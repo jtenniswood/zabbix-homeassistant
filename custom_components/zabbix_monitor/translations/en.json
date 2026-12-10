@@ -167,6 +167,7 @@
     },
     "abort": {
       "cannot_load_scope": "Could not load the Zabbix connection. Check that the server and API token still work.",
+      "cannot_load_items": "Home Assistant needs to connect to Zabbix before you can choose a reading for a new age limit.",
       "no_items": "There are no imported Zabbix items to configure.",
       "cannot_load_slas": "Could not read service-level agreements and services. Check the connection and the Zabbix role permissions.",
       "no_slas": "There are no visible enabled service-level agreements in Zabbix."

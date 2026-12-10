@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
 from .coordinator import ZabbixConfigEntry
@@ -11,9 +12,13 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ZabbixConfigEntry
 ) -> dict[str, Any]:
     """Return support information without copying configuration or payload data."""
+    if entry.state is not ConfigEntryState.LOADED:
+        return {"entry_state": entry.state.value}
+
     coordinator = entry.runtime_data
     data = coordinator.data
     return {
+        "entry_state": entry.state.value,
         "server_version": coordinator.client.api_version,
         "poll": {
             "success": coordinator.last_update_success,
