@@ -23,12 +23,14 @@ In manual mode, new items and triggers appear in the picker. You decide which on
 1. Download **Zabbix Monitor** and restart Home Assistant when prompted.
 2. Go to **Settings → Devices & services → Add integration** and select **Zabbix Monitor**.
 3. Enter the URL you use to open Zabbix, for example `https://monitoring.example.com/zabbix`. A full URL ending in `api_jsonrpc.php` also works. Enter your API token and keep TLS verification enabled for a trusted HTTPS certificate.
-4. Select the **Host groups** you want to browse. Leave the groups blank to see all visible machines. Expand **Filter sensors by item tag** if you use Zabbix tags to choose readings.
+4. Select the **Host groups** you want to browse. Leave the groups blank to see all visible machines.
 5. Under **Choose machines**, check the machines or targets to include. With **Choose manually**, you see a sensor checklist for each checked machine in turn. **Summary** picks key readings and a **Needs attention** sensor. **Full import** includes every eligible reading and problem sensor on the checked machines.
 6. Review the sensor names under each machine. You can change machines, groups, or individual choices before selecting **Apply this selection**.
 7. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
 
-To change the import later, choose **Configure** on the integration. Host groups select both items and triggers. An item tag also limits triggers to ones that use at least one matching item. The group picker requires `hostgroup.get`. When access to it is unavailable, you can still import all visible hosts or filter by item tag. Home Assistant checks the selected machines for new items every five minutes and updates readings every minute. To add a new machine, check it in **Configure**. Older installations keep discovering new machines automatically until you apply a machine selection. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
+To change the import later, choose **Configure** on the integration. Host groups select both items and triggers. The group picker requires `hostgroup.get`. When access to it is unavailable, you can still choose from all visible hosts. Home Assistant checks the selected machines for new items every five minutes and updates readings every minute. To add a new machine, check it in **Configure**. Older installations keep discovering new machines automatically until you apply a machine selection. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
+
+Existing imports that were filtered by an item tag keep that filter when you change their import settings.
 
 ## Updates
 
