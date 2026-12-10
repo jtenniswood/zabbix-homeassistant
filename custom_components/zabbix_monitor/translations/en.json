@@ -86,7 +86,7 @@
       },
       "preview": {
         "title": "Review sensors by machine",
-        "description": "Machines with sensors · {hosts}\n\n{numeric} numeric · {text} text or log · {triggers} problem · {attention} Needs attention\n\n{devices}\n\n**Existing entities to remove ({removed_count})**\n\n{removed_entities}\n\nApplying this selection removes the listed entities from Home Assistant after the integration reloads.",
+        "description": "Machines with sensors · {hosts}\n\n{numeric} numeric · {text} text or log · {triggers} problem · {attention} Needs attention\n\n{devices}\n\n**Existing entities to remove ({removed_count})**\n\n{removed_entities}\n\nApplying this selection removes the listed entities and excluded devices from Home Assistant after the integration reloads.",
         "data": {
           "preview_action": "Next step"
         }

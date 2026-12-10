@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from homeassistant.const import CONF_URL
 from homeassistant.core import callback
-from homeassistant.helpers import entity_registry
+from homeassistant.helpers import device_registry, entity_registry
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -14,7 +14,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from yarl import URL
 
 from .api import Host, Snapshot
-from .const import DOMAIN
+from .const import CONF_PENDING_DEVICE_REMOVALS, DOMAIN
 from .coordinator import ZabbixConfigEntry, ZabbixCoordinator
 from .summary import (
     CONF_PENDING_ENTITY_REMOVALS,
@@ -49,34 +49,82 @@ def async_discover_entities[Row](
 
 
 @callback
-def async_remove_excluded_entities(entry: ZabbixConfigEntry) -> None:
-    """Remove entities confirmed in Configure after the updated entry loads."""
-    pending = entry.options.get(CONF_PENDING_ENTITY_REMOVALS)
-    if not pending:
+def async_excluded_host_devices(
+    hass: HomeAssistant, entry: ZabbixConfigEntry, retained_hosts: Iterable[str]
+) -> set[str]:
+    """Find host devices outside the saved selection for this connection."""
+    retained = set(retained_hosts)
+    registry = device_registry.async_get(hass)
+    prefix = f"{entry.entry_id}_"
+    return {
+        device.id
+        for device in device_registry.async_entries_for_config_entry(
+            registry, entry.entry_id
+        )
+        if any(
+            domain == DOMAIN
+            and identifier.startswith(prefix)
+            and (host_id := identifier.removeprefix(prefix)).isdecimal()
+            and host_id not in retained
+            for domain, identifier in device.identifiers
+        )
+    }
+
+
+@callback
+def async_remove_excluded_imports(entry: ZabbixConfigEntry) -> None:
+    """Remove entities and devices confirmed in Configure after a successful reload."""
+    pending_entities = set(entry.options.get(CONF_PENDING_ENTITY_REMOVALS, ()))
+    pending_devices = set(entry.options.get(CONF_PENDING_DEVICE_REMOVALS, ()))
+    if not pending_entities and not pending_devices:
         return
 
     coordinator = entry.runtime_data
+    hass = coordinator.hass
+    excluded_devices = set()
+    if pending_devices:
+        retained = coordinator.data.hosts.keys() | set(coordinator.scope.host_ids or ())
+        excluded_devices = pending_devices & async_excluded_host_devices(
+            hass, entry, retained
+        )
     current = import_entity_keys(coordinator.data, coordinator.age_limits)
     prefix = f"{entry.entry_id}_"
-    registry = entity_registry.async_get(coordinator.hass)
-    pending = set(pending)
+    registry = entity_registry.async_get(hass)
     for entity in entity_registry.async_entries_for_config_entry(
         registry, entry.entry_id
     ):
-        if entity.platform != DOMAIN or entity.unique_id not in pending:
+        if entity.platform != DOMAIN or entity.unique_id not in pending_entities:
             continue
         key = entity.unique_id.removeprefix(prefix)
         if key in current or (
-            key.startswith("trigger_") and not coordinator.data.triggers_available
+            key.startswith("trigger_")
+            and not coordinator.data.triggers_available
+            and entity.device_id not in excluded_devices
         ):
             continue
         if entity.hidden_by is entity_registry.RegistryEntryHider.INTEGRATION:
             registry.async_update_entity(entity.entity_id, hidden_by=None)
         registry.async_remove(entity.entity_id)
 
+    devices = device_registry.async_get(hass)
+    for device_id in excluded_devices:
+        device = devices.async_get(device_id)
+        if device is None or entity_registry.async_entries_for_device(
+            registry, device_id, include_disabled_entities=True
+        ):
+            continue
+        if (
+            hasattr(device, "config_entry_id")
+            or device.config_entries == {entry.entry_id}
+        ):
+            devices.async_remove_device(device_id)
+        else:
+            devices.async_update_device(device_id, remove_config_entry_id=entry.entry_id)
+
     options = dict(entry.options)
-    options.pop(CONF_PENDING_ENTITY_REMOVALS)
-    coordinator.hass.config_entries.async_update_entry(entry, options=options)
+    options.pop(CONF_PENDING_ENTITY_REMOVALS, None)
+    options.pop(CONF_PENDING_DEVICE_REMOVALS, None)
+    hass.config_entries.async_update_entry(entry, options=options)
 
 
 @callback
