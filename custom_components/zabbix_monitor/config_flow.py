@@ -460,14 +460,18 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
         if user_input is not None:
             self._age_item = user_input["item"]
             return await self.async_step_age_limit()
-        coordinator = self.config_entry.runtime_data
-        snapshot = coordinator.data
-        items = {
-            item.id: f"{snapshot.hosts[item.host_id].name}: {item.name} ({item.key})"
-            for item in snapshot.items.values()
-        }
-        for item_id in self.config_entry.options.get("age_limits", {}):
-            items.setdefault(item_id, item_id)
+        entry = self.config_entry
+        items = {item_id: item_id for item_id in entry.options.get("age_limits", {})}
+        if entry.state is ConfigEntryState.LOADED:
+            snapshot = entry.runtime_data.data
+            items.update(
+                {
+                    item.id: f"{snapshot.hosts[item.host_id].name}: {item.name} ({item.key})"
+                    for item in snapshot.items.values()
+                }
+            )
+        elif not items:
+            return self.async_abort(reason="cannot_load_items")
         if not items:
             return self.async_abort(reason="no_items")
         return self.async_show_form(
