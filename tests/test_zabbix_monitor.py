@@ -676,7 +676,7 @@ async def test_filesystem_defaults_to_gigabytes(
         item("203", key_="vfs.fs.size[/,total]", units="TB", lastvalue="2"),
     ]
     if existing:
-        with patch("custom_components.zabbix_monitor.sensor.FILESYSTEM_SIZE_KEYS", ()):
+        with patch("custom_components.zabbix_monitor.sensor.FILESYSTEM_SPACE_KEYS", ()):
             entry = (await configure(hass))["result"]
         used = entity_id(hass, entry, "sensor", "item_200")
         assert hass.states.get(used).attributes["unit_of_measurement"] == "B"
@@ -689,7 +689,7 @@ async def test_filesystem_defaults_to_gigabytes(
     for item_id, unit, value in (
         ("200", "GB", 163.97205504),
         ("201", "GB", 0.5),
-        ("202", "%", 87.5),
+        ("202", "%", 12.5),
         ("203", "TB", 2),
     ):
         state = hass.states.get(entity_id(hass, entry, "sensor", f"item_{item_id}"))
@@ -708,29 +708,41 @@ async def test_filesystem_defaults_to_gigabytes(
 
 
 async def test_resource_percentage_names(hass: HomeAssistant, zabbix: FakeZabbix):
-    """Update default labels and show the percentage of disk space free."""
+    """Show usage for native and inverted readings while keeping entity IDs."""
     readings = [
-        ("system.cpu.util", "CPU utilisation", "CPU usage", "4"),
+        ("system.cpu.util", "CPU utilisation", "CPU usage", "4", 4),
         (
             "vfs.fs.dependent.size[/,pused]",
-            "Disk / utilisation",
-            "Free disk space (/)",
+            "Disk utilisation",
+            "Disk usage (/)",
             "13",
+            13,
         ),
-        ("vm.memory.size[pavailable]", "Available memory in %", "Memory available", "75"),
-        ("vm.memory.util", "Memory utilization", "Memory usage", "25"),
+        ("vm.memory.size[pavailable]", "Available memory", "Memory usage", "75", 25),
+        ("vm.memory.util", "Memory utilization", "Memory usage", "25", 25),
         (
             'vfs.fs.size["/data,backup",pfree]',
             "Free space",
-            "Free disk space (/data,backup)",
+            "Disk usage (/data,backup)",
             "67",
+            33,
         ),
-        ("system.cpu.util[,idle]", "CPU idle time", "CPU idle time", "96"),
-        ("vfs.fs.dependent.inode[/,pfree]", "Free inodes", "Free inodes", "90"),
+        ("system.cpu.util[,idle]", "CPU idle time", "CPU usage", "96", 4),
+        ("system.cpu.util[0,idle]", "Core idle time", "CPU usage (core 0)", "90", 10),
+        ("system.cpu.util[0,user]", "CPU user time", "CPU user time", "4", 4),
+        ("vfs.fs.dependent.inode[/,pfree]", "Free inodes", "Inode usage (/)", "90", 10),
+        ("system.swap.size[,pfree]", "Free swap", "Swap usage", "100", 0),
+        (
+            'vmware.hv.datastore.size[url,host,"data,backup",pfree]',
+            "Free datastore space",
+            "Datastore usage (data,backup)",
+            "73",
+            27,
+        ),
     ]
     zabbix.items = [
         item(str(i), key_=key, name=name, lastvalue=value)
-        for i, (key, name, _, value) in enumerate(readings, 200)
+        for i, (key, name, _, value, _) in enumerate(readings, 200)
     ]
 
     with patch(
@@ -747,17 +759,56 @@ async def test_resource_percentage_names(hass: HomeAssistant, zabbix: FakeZabbix
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
 
-    for sensor, (_, _, label, value) in zip(sensors, readings, strict=True):
+    for sensor, (_, _, label, _, expected) in zip(sensors, readings, strict=True):
         assert registry.async_get(sensor).original_name == label
         state = hass.states.get(sensor)
-        if label == "Free disk space (/)":
+        assert float(state.state) == expected
+        if label == "Disk usage (/)":
             assert state.attributes["unit_of_measurement"] == "%"
             assert state.attributes["zabbix_disk_used_percent"] == 13
-            assert async_rounded_state(hass, sensor, state) == "87"
+            assert async_rounded_state(hass, sensor, state) == "13"
         else:
-            assert float(state.state) == float(value)
             assert "zabbix_disk_used_percent" not in state.attributes
     assert registry.async_get(sensors[1]).name == "Root storage"
+
+
+async def test_manual_capacity_polls_the_matching_total(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Calculate used bytes without importing an unselected total as an entity."""
+    zabbix.items = [
+        item(
+            "200", key_='vfs.fs.size["/data,backup",free]', units="B", lastvalue="500000000"
+        ),
+        item(
+            "201", key_='vfs.fs.size["/data,backup"]', units="B", lastvalue="2000000000"
+        ),
+        item("202", key_="vfs.fs.size[/,total]", units="B", lastvalue="8000000000"),
+    ]
+    entry = (await configure(hass))["result"]
+    state_id = entity_id(hass, entry, "sensor", "item_200")
+    await load_saved_options(
+        hass,
+        entry,
+        import_mode="manual",
+        manual_entities={"100": ["item_200"]},
+    )
+    state = hass.states.get(state_id)
+    assert state.attributes["friendly_name"].endswith("Disk space used (/data,backup)")
+    assert state.attributes["unit_of_measurement"] == "GB"
+    assert float(state.state) == pytest.approx(1.5)
+    assert set(entry.runtime_data.data.items) == {"200"}
+
+    zabbix.calls.clear()
+    zabbix.items[1]["state"] = "1"
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(state_id).state == STATE_UNKNOWN
+    [polled] = [
+        params["itemids"]
+        for method, params in zabbix.calls
+        if method == "item.get" and "itemids" in params
+    ]
+    assert set(polled) == {"200", "201"}
 
 
 async def test_trigger_labels(hass: HomeAssistant, zabbix: FakeZabbix):
@@ -894,7 +945,7 @@ async def test_percentage_display_precision(hass: HomeAssistant, zabbix: FakeZab
     zabbix.items = [
         item(
             "200",
-            key_="vfs.fs.dependent.inode[/System/Volumes/Data,pfree]",
+            key_="vfs.fs.dependent.inode[/System/Volumes/Data,pused]",
             units="%",
             lastvalue="99.527318",
         )
@@ -1156,14 +1207,15 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     """Keep Summary compact and derive health independently of selected items."""
     zabbix.hosts.append({"hostid": "900", "name": "Router"})
     zabbix.items = [
-        item("200", key_="system.cpu.util"),
+        item("200", key_="system.cpu.util[,idle]", lastvalue="95"),
         item("201", key_="system.cpu.util[1,user]"),
         item("202", key_="vfs.fs.size[/home,free]", units="B"),
-        item("203", key_="vfs.fs.size[/,free]", units="B"),
+        item("203", key_="vfs.fs.size[/,free]", units="B", lastvalue="3000000000"),
         item("204", key_="vm.memory.size[pavailable]"),
         item("205", key_="temperature", units="°C"),
         item("206", key_="last_backup", value_type="1", lastvalue="OK")
         | {"tags": {"ha_summary": "yes"}},
+        item("207", key_="vfs.fs.size[/,total]", units="B", lastvalue="4000000000"),
         item("900", hostid="900", key_="icmpping"),
         item("901", hostid="900", key_="icmppingsec", units="s"),
         item("902", hostid="900", key_="icmppingloss"),
@@ -1202,6 +1254,11 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
         "901",
         "902",
     }
+    cpu = entity_id(hass, entry, "sensor", "item_200")
+    disk = entity_id(hass, entry, "sensor", "item_203")
+    assert float(hass.states.get(cpu).state) == 5
+    assert hass.states.get(disk).attributes["unit_of_measurement"] == "GB"
+    assert float(hass.states.get(disk).state) == 1
     assert entity_id(hass, entry, "binary_sensor", "trigger_300") is None
     nas_health = entity_id(hass, entry, "binary_sensor", "attention_100")
     router_health = entity_id(hass, entry, "binary_sensor", "attention_900")
@@ -1223,12 +1280,45 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     [polled] = [
         params["itemids"] for method, params in zabbix.calls if method == "item.get"
     ]
-    assert set(polled) == set(entry.runtime_data.data.items)
+    assert set(polled) == set(entry.runtime_data.data.items) | {"207"}
 
     zabbix.denied_method = "trigger.get"
     await entry.runtime_data.async_refresh()
     assert hass.states.get(nas_health).state == STATE_UNKNOWN
     assert hass.states.get(router_health).state == STATE_UNKNOWN
+
+
+async def test_summary_excludes_zabbix_agent_availability(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Hide previously imported agent availability unless explicitly selected."""
+    zabbix.hosts.append({"hostid": "900", "name": "Router"})
+    zabbix.items = [
+        item("200", key_="zabbix[host,agent,available]"),
+        item("201", hostid="900", key_="zabbix[host,agent,available]")
+        | {"tags": {"ha_summary": "yes"}},
+        item("202", hostid="900", key_="icmpping"),
+    ]
+    entry = (await configure(hass))["result"]
+    registry = entity_registry.async_get(hass)
+    agent_sensors = [
+        entity_id(hass, entry, "sensor", f"item_{item_id}")
+        for item_id in ("200", "201")
+    ]
+    assert all(hass.states.get(sensor_id) is not None for sensor_id in agent_sensors)
+
+    await load_saved_options(hass, entry, import_mode="summary")
+
+    assert set(entry.runtime_data.data.items) == {"202"}
+    for sensor_id in agent_sensors:
+        assert registry.async_get(sensor_id).hidden_by is (
+            entity_registry.RegistryEntryHider.INTEGRATION
+        )
+
+    await load_saved_options(hass, entry, summary_extras={"100": ["item_200"]})
+
+    assert set(entry.runtime_data.data.items) == {"200", "202"}
+    assert registry.async_get(agent_sensors[0]).hidden_by is None
 
 
 @pytest.mark.parametrize(
@@ -1238,15 +1328,16 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
             (
                 "icmpping",
                 "system.cpu.util",
-                "vm.memory.size[pavailable]",
-                "vfs.fs.dependent.size[/,pfree]",
+                "vm.memory.util",
+                "vfs.fs.size[/,pused]",
             ),
             (
                 "icmppingsec",
                 "icmppingloss",
                 "system.cpu.util[0,user]",
-                "vm.memory.util",
-                "vfs.fs.size[/,pused]",
+                "system.cpu.util[,idle]",
+                "vm.memory.size[pavailable]",
+                "vfs.fs.dependent.size[/,pfree]",
                 "vfs.fs.size[/data,pfree]",
             ),
         ),
@@ -1283,7 +1374,8 @@ async def test_summary_prioritizes_hypervisor_health_and_resources(
     )
     for reading in entry.runtime_data.data.items.values():
         sensor_id = entity_id(hass, entry, "sensor", f"item_{reading.id}")
-        assert hass.states.get(sensor_id).state == "12.5"
+        expected = "87.5" if reading.key.endswith(",pfree]") else "12.5"
+        assert hass.states.get(sensor_id).state == expected
     health_id = entity_id(hass, entry, "binary_sensor", "attention_100")
     assert hass.states.get(health_id).state == STATE_ON
 
@@ -1500,10 +1592,10 @@ async def test_summary_derives_mac_memory_percentage(
     linux = entity_id(hass, entry, "sensor", "item_202")
     for sensor_id in (mac, linux):
         state = hass.states.get(sensor_id)
-        assert state.attributes["friendly_name"].endswith("Memory available")
+        assert state.attributes["friendly_name"].endswith("Memory usage")
         assert state.attributes["unit_of_measurement"] == "%"
-        assert float(state.state) == pytest.approx(40.1)
-        assert async_rounded_state(hass, sensor_id, state) == "40"
+        assert float(state.state) == pytest.approx(59.9)
+        assert async_rounded_state(hass, sensor_id, state) == "60"
     assert entity_id(hass, entry, "sensor", "item_200") is None
     assert entity_id(hass, entry, "sensor", "item_201") is None
     [polled] = [
@@ -1518,7 +1610,7 @@ async def test_summary_derives_mac_memory_percentage(
     assert hass.states.get(mac).state == STATE_UNKNOWN
     zabbix.items[1]["lastvalue"] = "500"
     await entry.runtime_data.async_refresh()
-    assert float(hass.states.get(mac).state) == pytest.approx(80.2)
+    assert float(hass.states.get(mac).state) == pytest.approx(19.8)
 
     await load_saved_options(hass, entry, import_mode="full")
     registry = entity_registry.async_get(hass)
@@ -1527,6 +1619,7 @@ async def test_summary_derives_mac_memory_percentage(
     )
     raw = entity_id(hass, entry, "sensor", "item_200")
     assert hass.states.get(raw).attributes["unit_of_measurement"] == "B"
+    assert float(hass.states.get(raw).state) == 99
 
 
 async def test_summary_previews_removals_and_keeps_per_device_extras(

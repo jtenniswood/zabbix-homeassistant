@@ -44,7 +44,7 @@ In **Settings → Devices & services → Zabbix Monitor → Configure**, choose 
 
 ## Use a smaller device summary
 
-In **Summary** mode, most monitored hosts gets up to four recognized readings. For hosts with resource metrics, Summary prioritizes host status or reachability, overall CPU utilization, memory, and free storage ahead of ping latency and packet loss. It prefers available memory and free disk space when Zabbix supplies them. When a template such as macOS reports available and total memory in bytes, Summary uses those values to show the available memory percentage. For VMware hypervisors, it can use the host's overall status, CPU percentage, used memory, and free space on a datastore. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
+In **Summary** mode, most monitored hosts get up to four recognized readings. For hosts with resource metrics, Summary prioritizes host status or reachability, overall CPU usage, memory usage, and storage usage ahead of ping latency and packet loss. It prefers native usage percentages and can derive usage from idle, free, or available readings. When a template such as macOS reports available and total memory in bytes, Summary uses those values to show memory usage as a percentage. For VMware hypervisors, Summary can show the host's status, overall CPU usage, used memory, and used space on a datastore. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
 
 **Health** shows **Unhealthy** when a High or Disaster trigger is active in the configured import scope and **Healthy** when all such triggers are clear. The sensor shows **Unknown** if the token cannot read triggers, or if a serious trigger's state is unknown and no serious problem is currently known.
 
@@ -88,9 +88,9 @@ Recognized temperature, power, data-rate, and disk or memory size readings use H
 
 Filesystem space readings reported in bytes default to GB. You can choose TB or another supported unit in Home Assistant's entity settings.
 
-Common resource percentages use labels such as **CPU usage**, **Free disk space (/)**, and **Memory available**. Percentage sensors display whole numbers by default. Home Assistant keeps the full reading for history and automations, and you can choose a different display precision in the entity settings.
+Common resource percentages use labels such as **CPU usage**, **Memory usage**, and **Disk usage (/)**. Home Assistant subtracts recognized idle, free, and available percentages from 100. Free capacity in bytes or inodes is converted when Zabbix also supplies the corresponding total for the same resource. In Full import and Choose manually, readings without a matching total retain their original meaning. Filesystem usage calculated from free capacity can include reserved space.
 
-Filesystem percentages show free disk space. When Zabbix reports used space, Home Assistant shows the percentage remaining and exposes the original reading as `zabbix_disk_used_percent`. Automations that track used space can use this attribute.
+Percentage sensors display whole numbers by default. Home Assistant keeps the full reading for history and automations, and you can choose a different display precision in the entity settings. Existing entities for disk utilization still expose `zabbix_disk_used_percent`. If an automation used a free-space, available-memory, or idle percentage threshold, update it to compare with usage instead. History recorded before the change retains its original values.
 
 Uptime defaults to days with two decimal places (for example, **10.55 d**). You can choose another duration unit in Home Assistant’s entity settings. If an automation used a numeric uptime threshold in seconds, select seconds for that entity or convert the threshold to days.
 

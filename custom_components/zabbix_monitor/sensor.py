@@ -25,8 +25,9 @@ from .api import Host, Item
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
 from .metadata import (
+    FILESYSTEM_SPACE_KEYS,
     SensorMetadata,
-    filesystem_percentage,
+    capacity_key,
     item_icon,
     sensor_metadata,
 )
@@ -36,7 +37,6 @@ from .service_levels import ServiceLevel
 FULL_VALUE = "zabbix_full_value"
 LAST_MEASURED = "zabbix_last_measured"
 DISK_USED_PERCENT = "zabbix_disk_used_percent"
-FILESYSTEM_SIZE_KEYS = ("vfs.fs.size[", "vfs.fs.dependent.size[")
 
 
 async def async_setup_entry(
@@ -94,8 +94,6 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
             and summary_name(item.key) is not None
         )
         self._attr_icon = item_icon(item.key)
-        filesystem = filesystem_percentage(item.key, item.unit)
-        self._reports_used_disk = filesystem is not None and filesystem[1] == "pused"
 
     @property
     def _item(self) -> Item | None:
@@ -110,8 +108,6 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
     def native_value(self) -> float | int | str | None:
         """Expose readings as numbers or Home Assistant-sized text."""
         value = self._item.value if self._item else None
-        if self._reports_used_disk and isinstance(value, (int, float)):
-            return 100 - value
         if isinstance(value, str) and len(value) > MAX_LENGTH_STATE_STATE:
             return f"{value[: MAX_LENGTH_STATE_STATE - 1]}…"
         return value
@@ -154,7 +150,7 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
             return UnitOfInformation.GIGABYTES
         if (
             (item := self._item) is not None
-            and item.key.startswith(FILESYSTEM_SIZE_KEYS)
+            and item.key.partition("[")[0] in FILESYSTEM_SPACE_KEYS
             and self.native_unit_of_measurement == UnitOfInformation.BYTES
         ):
             return UnitOfInformation.GIGABYTES
@@ -196,7 +192,14 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         if item.key.startswith(DERIVED_PREFIX):
             return {}
         attributes: dict[str, str | int | float] = {"zabbix_key": item.key}
-        if self._reports_used_disk and isinstance(item.value, (int, float)):
+        # Preserve this attribute for existing automations.
+        if (
+            item.unit == PERCENTAGE
+            and (capacity := capacity_key(item.key))
+            and capacity[0] in FILESYSTEM_SPACE_KEYS
+            and capacity[2] == "pused"
+            and isinstance(item.value, (int, float))
+        ):
             attributes[DISK_USED_PERCENT] = item.value
         if item.display_value is not None:
             attributes["zabbix_display_value"] = item.display_value

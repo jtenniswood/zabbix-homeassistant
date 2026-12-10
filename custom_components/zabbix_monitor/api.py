@@ -13,7 +13,14 @@ from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from yarl import URL
 
-from .metadata import ValueMapping, mapped_label, sensor_name, trigger_name
+from .capacity import capacity_totals, used_capacity
+from .metadata import (
+    ValueMapping,
+    inverts_percentage,
+    mapped_label,
+    sensor_name,
+    trigger_name,
+)
 from .proxmox import derived_items
 from .summary import EntitySelection
 
@@ -296,10 +303,18 @@ class ZabbixClient:
             self._inventory_scope = scope
         hosts, inventory = self._inventory
         selected = selection.items_to_poll(inventory) if selection else inventory
+        totals = capacity_totals(selected, inventory)
+        dependencies = {total_id: inventory[total_id] for total_id in totals.values()}
         items, triggers = await asyncio.gather(
-            self._async_readings(scope, selected),
+            self._async_readings(scope, selected | dependencies),
             self._async_triggers(scope, hosts, inventory),
         )
+        for source_id, total_id in totals.items():
+            if (source := items.get(source_id)) is not None:
+                total = items.setdefault(
+                    total_id, replace(dependencies[total_id], supported=False)
+                )
+                items[source_id] = used_capacity(source, total)
         # Keep missing readings in the calculation inventory so totals stay complete.
         if selection is None or selection.include_summary:
             items.update(derived_items(selected | items))
@@ -400,6 +415,9 @@ class ZabbixClient:
                                 timestamp, UTC
                             )
                         value = item_value(row, item.value_type)
+                        inverted = inverts_percentage(item.key, item.unit)
+                        if inverted and isinstance(value, (int, float)):
+                            value = 100 - value if 0 <= value <= 100 else None
                         items[item.id] = replace(
                             item,
                             supported=str(row["state"]) == "0",
@@ -410,7 +428,7 @@ class ZabbixClient:
                                     item.value_type in {"0", "3"},
                                     item.mappings,
                                 )
-                                if value is not None and item.mappings
+                                if value is not None and item.mappings and not inverted
                                 else None
                             ),
                             last_measured=self._last_samples.get(item.id),
