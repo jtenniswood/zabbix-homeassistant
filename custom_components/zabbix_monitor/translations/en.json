@@ -26,18 +26,6 @@
         "description": "Select groups to see their machines, or continue with all groups visible to your Zabbix account.",
         "data": {
           "host_groups": "Host groups"
-        },
-        "sections": {
-          "tags": {
-            "name": "Filter sensors by item tag",
-            "data": {
-              "tag_name": "Tag name",
-              "tag_value": "Tag value"
-            },
-            "data_description": {
-              "tag_value": "Leave blank to match any value for this tag."
-            }
-          }
         }
       },
       "preview": {
@@ -80,7 +68,6 @@
       "invalid_auth": "Zabbix rejected the API token. Check that it is valid and enabled.",
       "invalid_url": "Enter a valid HTTP or HTTPS Zabbix URL.",
       "unsupported_version": "Zabbix 6.0 or later is required.",
-      "tag_name_required": "Enter a tag name to filter by tag value.",
       "preview_failed": "Could not load the import preview. Check the connection and try again."
     },
     "abort": {
@@ -95,23 +82,11 @@
         "description": "Select groups to see their machines, or continue with all groups visible to your Zabbix account.",
         "data": {
           "host_groups": "Host groups"
-        },
-        "sections": {
-          "tags": {
-            "name": "Filter sensors by item tag",
-            "data": {
-              "tag_name": "Tag name",
-              "tag_value": "Tag value"
-            },
-            "data_description": {
-              "tag_value": "Leave blank to match any value for this tag."
-            }
-          }
         }
       },
       "preview": {
         "title": "Review sensors by machine",
-        "description": "Machines with sensors · {hosts}\n\n{numeric} numeric · {text} text or log · {triggers} problem · {attention} Needs attention\n\n{devices}\n\n**Existing entities excluded by this selection ({removed_count})**\n\n{removed_entities}\n\nPreviously imported entities that leave the selection stop updating. Their IDs are kept for dashboards and automations.",
+        "description": "Machines with sensors · {hosts}\n\n{numeric} numeric · {text} text or log · {triggers} problem · {attention} Needs attention\n\n{devices}\n\n**Existing entities to remove ({removed_count})**\n\n{removed_entities}\n\nApplying this selection removes the listed entities from Home Assistant after the integration reloads.",
         "data": {
           "preview_action": "Next step"
         }
@@ -144,7 +119,6 @@
       }
     },
     "error": {
-      "tag_name_required": "Enter a tag name to filter by tag value.",
       "preview_failed": "Could not load the import preview. Check the connection and try again."
     },
     "abort": {
@@ -162,7 +136,7 @@
     "preview_action": {
       "options": {
         "apply": "Apply this selection",
-        "edit_filters": "Change host groups or item tags",
+        "edit_filters": "Change host groups",
         "choose_entities": "Choose entities for a device",
         "edit_machines": "Change machines or sensor selection"
       }

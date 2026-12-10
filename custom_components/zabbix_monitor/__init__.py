@@ -11,17 +11,20 @@ from homeassistant.helpers.storage import Store
 from .api import Host, ImportScope
 from .const import DOMAIN
 from .coordinator import ZabbixConfigEntry, ZabbixCoordinator
-from .entity import async_watch_import_visibility
+from .entity import async_remove_excluded_entities, async_watch_import_visibility
 
 PLATFORMS = (Platform.SENSOR, Platform.BINARY_SENSOR, Platform.EVENT)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> bool:
     """Set up polling and load the entity platforms."""
+    options = entry.options
     coordinator = ZabbixCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if entry.options is options:
+        async_remove_excluded_entities(entry)
     coordinator.events_ready = True
     async_watch_import_visibility(entry)
 

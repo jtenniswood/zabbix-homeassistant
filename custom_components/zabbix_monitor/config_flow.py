@@ -11,14 +11,12 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
-    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.data_entry_flow import section
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.selector import (
     SelectOptionDict,
@@ -47,6 +45,7 @@ from .coordinator import make_client
 from .summary import (
     CONF_IMPORT_MODE,
     CONF_MANUAL_ENTITIES,
+    CONF_PENDING_ENTITY_REMOVALS,
     CONF_SUMMARY_EXTRAS,
     HOST_ENTITY_PREFIXES,
     MODE_FULL,
@@ -106,7 +105,7 @@ class ImportSteps:
         }
 
     def _removed_entity_ids(self, candidate: Snapshot) -> list[str]:
-        """A new integration has no existing entities to exclude."""
+        """A new integration has no existing entities to remove."""
         return []
 
     async def async_step_scope(
@@ -115,27 +114,22 @@ class ImportSteps:
         """Choose the groups whose machines should appear on the next screen."""
         errors = {}
         if user_input is not None:
-            scope = ImportScope.from_options(
-                {**user_input, **user_input.get("tags", {})}
+            group_ids = tuple(user_input.get("host_groups", ()))
+            self._scope = replace(
+                self._scope,
+                group_ids=group_ids,
+                host_ids=self._scope.host_ids
+                if set(group_ids) == set(self._scope.group_ids)
+                else None,
             )
-            if set(scope.group_ids) == set(self._scope.group_ids):
-                scope = replace(
-                    scope,
-                    host_ids=self._scope.host_ids,
-                    excluded_host_ids=self._scope.excluded_host_ids,
+            try:
+                self._hosts = await self._client.async_hosts(
+                    replace(self._scope, host_ids=None, excluded_host_ids=())
                 )
-            self._scope = scope
-            if scope.tag_value and not scope.tag_name:
-                errors["base"] = "tag_name_required"
+            except ZabbixError:
+                errors["base"] = "preview_failed"
             else:
-                try:
-                    self._hosts = await self._client.async_hosts(
-                        replace(scope, host_ids=None, excluded_host_ids=())
-                    )
-                except ZabbixError:
-                    errors["base"] = "preview_failed"
-                else:
-                    return await self.async_step_machines()
+                return await self.async_step_machines()
 
         fields = {}
         if self._groups is not None or self._scope.group_ids:
@@ -154,19 +148,6 @@ class ImportSteps:
                     )
                 )
             )
-        fields[vol.Optional("tags", default=dict)] = section(
-            vol.Schema(
-                {
-                    vol.Optional(
-                        "tag_name", default=self._scope.tag_name
-                    ): TextSelector(),
-                    vol.Optional(
-                        "tag_value", default=self._scope.tag_value
-                    ): TextSelector(),
-                }
-            ),
-            {"collapsed": not (self._scope.tag_name or self._scope.tag_value)},
-        )
         return self.async_show_form(
             step_id="scope", data_schema=vol.Schema(fields), errors=errors
         )
@@ -524,7 +505,9 @@ class ZabbixConfigFlow(ImportSteps, ConfigFlow, domain=DOMAIN):
 
 
 class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
-    """Replace import filters while preserving the existing entry and entity IDs."""
+    """Replace import filters and remove entities excluded by the preview."""
+
+    _pending_removals: list[str]
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -549,36 +532,29 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
         options = dict(self.config_entry.options)
         options.pop("host_ids", None)
         options.pop("excluded_host_ids", None)
+        options.pop(CONF_PENDING_ENTITY_REMOVALS, None)
+        if self._pending_removals:
+            options[CONF_PENDING_ENTITY_REMOVALS] = self._pending_removals
         return self.async_create_entry(data={**options, **self._import_options()})
 
     def _removed_entity_ids(self, candidate: Snapshot) -> list[str]:
-        """List active registry entities that will leave the import."""
+        """List exclusions in the preview and remember their stable registry IDs."""
         entry = self.config_entry
-        age_limits = entry.options.get("age_limits", {})
-
-        current = (
-            import_entity_keys(entry.runtime_data.data, age_limits)
-            if entry.state is ConfigEntryState.LOADED
-            else None
-        )
-        future = import_entity_keys(candidate, age_limits)
+        future = import_entity_keys(candidate, self._age_limits)
         prefix = f"{entry.entry_id}_"
         registry = entity_registry.async_get(self.hass)
-        removed = []
+        removed = {}
         for entity in entity_registry.async_entries_for_config_entry(
             registry, entry.entry_id
         ):
-            if entity.disabled_by or not entity.unique_id.startswith(prefix):
+            if entity.platform != DOMAIN or not entity.unique_id.startswith(prefix):
                 continue
             key = entity.unique_id.removeprefix(prefix)
             if (
                 key.startswith(HOST_ENTITY_PREFIXES)
-                and (
-                    current is None
-                    or key in current
-                    or (self._mode != MODE_FULL and entity.hidden_by is None)
-                )
                 and key not in future
+                and (candidate.triggers_available or not key.startswith("trigger_"))
             ):
-                removed.append(entity.entity_id)
-        return sorted(removed)
+                removed[entity.unique_id] = entity.entity_id
+        self._pending_removals = sorted(removed)
+        return sorted(removed.values())
