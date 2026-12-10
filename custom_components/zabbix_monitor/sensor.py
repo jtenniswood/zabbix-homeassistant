@@ -13,9 +13,11 @@ from homeassistant.const import (
     MAX_LENGTH_STATE_STATE,
     PERCENTAGE,
     EntityCategory,
+    UnitOfInformation,
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -27,6 +29,7 @@ from .service_levels import ServiceLevel
 
 FULL_VALUE = "zabbix_full_value"
 LAST_MEASURED = "zabbix_last_measured"
+FILESYSTEM_SIZE_KEYS = ("vfs.fs.size[", "vfs.fs.dependent.size[")
 
 
 async def async_setup_entry(
@@ -107,6 +110,40 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
     def native_unit_of_measurement(self) -> str | None:
         """Use Home Assistant's spelling of recognized Zabbix units."""
         return self._metadata.unit
+
+    @property
+    def suggested_display_precision(self) -> int | None:
+        """Display percentages as whole numbers by default."""
+        return 0 if self.native_unit_of_measurement == PERCENTAGE else None
+
+    @property
+    def suggested_unit_of_measurement(self) -> str | None:
+        """Default byte-based filesystem readings to gigabytes."""
+        if (
+            (item := self._item) is not None
+            and item.key.startswith(FILESYSTEM_SIZE_KEYS)
+            and self.native_unit_of_measurement == UnitOfInformation.BYTES
+        ):
+            return UnitOfInformation.GIGABYTES
+        return None
+
+    async def async_added_to_hass(self) -> None:
+        """Apply the default unit to previously registered filesystem sensors."""
+        await super().async_added_to_hass()
+        registered = self.registry_entry
+        if registered is None or self.suggested_unit_of_measurement is None:
+            return
+
+        # Home Assistant stores the default separately from user options.
+        registry = entity_registry.async_get(self.hass)
+        for domain, options in (self.get_initial_entity_options() or {}).items():
+            if registered.options.get(domain) == options:
+                continue
+            self.registry_entry = registry.async_update_entity_options(
+                self.entity_id, domain, options
+            )
+        if self.registry_entry is not registered:
+            self.async_registry_entry_updated()
 
     @property
     def device_class(self) -> SensorDeviceClass | None:
@@ -253,6 +290,7 @@ class ZabbixServiceLevelSensor(ZabbixEntity, SensorEntity):
             self._attr_native_unit_of_measurement = UnitOfTime.SECONDS
         else:
             self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_suggested_display_precision = 0
 
     async def async_added_to_hass(self) -> None:
         """Listen for service-level updates independent of item values."""
