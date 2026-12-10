@@ -700,7 +700,7 @@ async def test_filesystem_defaults_to_gigabytes(
     for item_id, unit, value in (
         ("200", "GB", 163.97205504),
         ("201", "GB", 0.5),
-        ("202", "%", 12.5),
+        ("202", "%", 87.5),
         ("203", "TB", 2),
     ):
         state = hass.states.get(entity_id(hass, entry, "sensor", f"item_{item_id}"))
@@ -719,16 +719,21 @@ async def test_filesystem_defaults_to_gigabytes(
 
 
 async def test_resource_percentage_names(hass: HomeAssistant, zabbix: FakeZabbix):
-    """Update default names and preserve existing IDs, values, and user names."""
+    """Update default labels and show the percentage of disk space free."""
     readings = [
         ("system.cpu.util", "CPU utilisation", "CPU usage", "4"),
-        ("vfs.fs.dependent.size[/,pused]", "Disk / utilisation", "Disk usage (/)", "33"),
+        (
+            "vfs.fs.dependent.size[/,pused]",
+            "Disk / utilisation",
+            "Free disk space (/)",
+            "13",
+        ),
         ("vm.memory.size[pavailable]", "Available memory in %", "Memory available", "75"),
         ("vm.memory.util", "Memory utilization", "Memory usage", "25"),
         (
             'vfs.fs.size["/data,backup",pfree]',
             "Free space",
-            "Disk available (/data,backup)",
+            "Free disk space (/data,backup)",
             "67",
         ),
         ("system.cpu.util[,idle]", "CPU idle time", "CPU idle time", "96"),
@@ -755,7 +760,14 @@ async def test_resource_percentage_names(hass: HomeAssistant, zabbix: FakeZabbix
 
     for sensor, (_, _, label, value) in zip(sensors, readings, strict=True):
         assert registry.async_get(sensor).original_name == label
-        assert float(hass.states.get(sensor).state) == float(value)
+        state = hass.states.get(sensor)
+        if label == "Free disk space (/)":
+            assert state.attributes["unit_of_measurement"] == "%"
+            assert state.attributes["zabbix_disk_used_percent"] == 13
+            assert async_rounded_state(hass, sensor, state) == "87"
+        else:
+            assert float(state.state) == float(value)
+            assert "zabbix_disk_used_percent" not in state.attributes
     assert registry.async_get(sensors[1]).name == "Root storage"
 
 

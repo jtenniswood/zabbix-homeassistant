@@ -45,7 +45,6 @@ RESOURCE_PERCENTAGE_NAMES = {
     "vm.memory.size[pused]": "Memory usage",
     "vm.memory.size[pavailable]": "Memory available",
 }
-FILESYSTEM_PERCENTAGE_NAMES = {"pused": "Disk usage", "pfree": "Disk available"}
 RESOURCE_ICONS = (
     (("system.cpu.",), "mdi:cpu-64-bit"),
     (("vfs.fs.", "vfs.dev."), "mdi:harddisk"),
@@ -85,21 +84,30 @@ def trigger_name(description: str, host_names: Iterable[str]) -> str:
     )
 
 
+def filesystem_percentage(key: str, unit: str | None) -> tuple[str, str] | None:
+    """Get the mount point and percentage mode of a filesystem space item."""
+    kind, _, parameters = key.partition("[")
+    if (
+        unit != PERCENTAGE
+        or kind not in {"vfs.fs.size", "vfs.fs.dependent.size", "vfs.fs.dependent"}
+        or not parameters.endswith("]")
+    ):
+        return None
+    mount, _, mode = parameters[:-1].rpartition(",")
+    mount = mount.strip().removeprefix('"').removesuffix('"')
+    mode = mode.strip()
+    return (mount, mode) if mount and mode in {"pused", "pfree"} else None
+
+
 def sensor_name(name: str, key: str, unit: str | None) -> str:
     """Give common resource percentages consistent names across templates."""
     if unit != PERCENTAGE:
         return name
     if label := RESOURCE_PERCENTAGE_NAMES.get(key):
         return label
-    kind, _, parameters = key.partition("[")
-    if kind in {"vfs.fs.size", "vfs.fs.dependent.size", "vfs.fs.dependent"} and (
-        parameters.endswith("]")
-    ):
-        mount, _, mode = parameters[:-1].rpartition(",")
-        if (mount := mount.strip().removeprefix('"').removesuffix('"')) and (
-            label := FILESYSTEM_PERCENTAGE_NAMES.get(mode.strip())
-        ):
-            return f"{label} ({mount})"
+    if filesystem := filesystem_percentage(key, unit):
+        mount, _ = filesystem
+        return f"Free disk space ({mount})"
     return name
 
 
