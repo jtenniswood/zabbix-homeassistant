@@ -158,9 +158,10 @@ class ZabbixHostAttentionSensor(ZabbixEntity, BinarySensorEntity):
     """Show whether Zabbix reports a serious problem for a monitored host."""
 
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_translation_key = "health"
 
     def __init__(self, entry: ZabbixConfigEntry, host: Host) -> None:
-        super().__init__(entry, host, "attention", host.id, "Needs attention")
+        super().__init__(entry, host, "attention", host.id)
         self._host_id = host.id
 
     @property

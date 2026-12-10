@@ -30,7 +30,7 @@
       },
       "preview": {
         "title": "Review sensors by machine",
-        "description": "Machines with sensors · {hosts}\n\n{numeric} numeric · {text} text or log · {triggers} problem · {attention} Needs attention\n\n{devices}",
+        "description": "Machines with sensors · {hosts}\n\n{numeric} numeric · {text} text or log · {triggers} problem · {attention} health sensors\n\n{devices}",
         "data": {
           "preview_action": "Next step"
         }
@@ -58,7 +58,7 @@
           "empty_action": "No monitored machines are visible in these groups"
         },
         "data_description": {
-          "import_mode": "Choose manually lets you check sensors for each machine. Summary suggests key readings and a Needs attention sensor. Full import includes every eligible reading and problem sensor."
+          "import_mode": "Choose manually lets you check sensors for each machine. Summary suggests key readings and a Health sensor. Full import includes every eligible reading and problem sensor."
         }
       }
     },
@@ -86,7 +86,7 @@
       },
       "preview": {
         "title": "Review sensors by machine",
-        "description": "Machines with sensors · {hosts}\n\n{numeric} numeric · {text} text or log · {triggers} problem · {attention} Needs attention\n\n{devices}\n\n**Existing entities to remove ({removed_count})**\n\n{removed_entities}\n\nApplying this selection removes the listed entities and excluded devices from Home Assistant after the integration reloads.",
+        "description": "Machines with sensors · {hosts}\n\n{numeric} numeric · {text} text or log · {triggers} problem · {attention} health sensors\n\n{devices}\n\n**Existing entities to remove ({removed_count})**\n\n{removed_entities}\n\nApplying this selection removes the listed entities and excluded devices from Home Assistant after the integration reloads.",
         "data": {
           "preview_action": "Next step"
         }
@@ -114,7 +114,7 @@
           "empty_action": "No monitored machines are visible in these groups"
         },
         "data_description": {
-          "import_mode": "Choose manually lets you check sensors for each machine. Summary suggests key readings and a Needs attention sensor. Full import includes every eligible reading and problem sensor."
+          "import_mode": "Choose manually lets you check sensors for each machine. Summary suggests key readings and a Health sensor. Full import includes every eligible reading and problem sensor."
         }
       }
     },
@@ -123,6 +123,17 @@
     },
     "abort": {
       "cannot_load_scope": "Could not load the Zabbix connection. Check that the server and API token still work."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "health": {
+        "name": "Health",
+        "state": {
+          "off": "Healthy",
+          "on": "Unhealthy"
+        }
+      }
     }
   },
   "selector": {

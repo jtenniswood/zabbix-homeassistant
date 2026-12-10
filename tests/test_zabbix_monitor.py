@@ -17,7 +17,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import device_registry, entity_registry
+from homeassistant.helpers import device_registry, entity_registry, translation
 
 from custom_components.zabbix_monitor.const import DOMAIN
 from custom_components.zabbix_monitor.metadata import SensorMetadata
@@ -1205,6 +1205,13 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     assert entity_id(hass, entry, "binary_sensor", "trigger_300") is None
     nas_health = entity_id(hass, entry, "binary_sensor", "attention_100")
     router_health = entity_id(hass, entry, "binary_sensor", "attention_900")
+    health_entry = entity_registry.async_get(hass).async_get(nas_health)
+    assert health_entry.original_name == "Health"
+    assert health_entry.translation_key == "health"
+    labels = await translation.async_get_translations(hass, "en", "entity", {DOMAIN})
+    state_key = f"component.{DOMAIN}.entity.binary_sensor.health.state"
+    assert labels[f"{state_key}.off"] == "Healthy"
+    assert labels[f"{state_key}.on"] == "Unhealthy"
     assert hass.states.get(nas_health).state == STATE_ON
     assert hass.states.get(router_health).state == STATE_ON
 
@@ -1712,7 +1719,7 @@ async def test_selected_machines_limit_preview_and_polling(
         and "Office NAS" not in devices
     )
     assert ("Disk is full" in devices) == (mode != "summary")
-    assert ("Needs attention" in devices) == (mode == "summary")
+    assert ("Health" in devices) == (mode == "summary")
     back = await flow.async_configure(fid, {"preview_action": "edit_machines"})
     assert back["data_schema"]({})["host_ids"] == ["900"]
     result = await flow.async_configure(fid, {})

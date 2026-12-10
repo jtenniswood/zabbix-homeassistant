@@ -176,12 +176,13 @@ class ZabbixEntity(CoordinatorEntity[ZabbixCoordinator]):
         host: Host,
         entity_type: str,
         zabbix_id: str,
-        name: str,
+        name: str | None = None,
     ) -> None:
         """Use stable Zabbix IDs scoped to the Home Assistant config entry."""
         super().__init__(entry.runtime_data)
         self._attr_unique_id = f"{entry.entry_id}_{entity_type}_{zabbix_id}"
-        self._attr_name = name
+        if name is not None:
+            self._attr_name = name
         endpoint = URL(entry.data[CONF_URL])
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{entry.entry_id}_{host.id}")},
