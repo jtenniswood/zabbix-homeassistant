@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from .proxmox import is_summary_key
+
 if TYPE_CHECKING:
     from .api import Item, Snapshot
 
@@ -120,13 +122,16 @@ class EntitySelection:
         if not self.include_summary:
             return set()
         candidates = defaultdict(list)
+        selected = set()
         for item in items.values():
+            if is_summary_key(item.key):
+                selected.add(item.id)
+                continue
             if ("ha_summary", "yes") in item.tags:
                 candidates[item.host_id].append((-1, item.id, 0, item.id))
             elif preference := _preference(item):
                 candidates[item.host_id].append((*preference, item.id))
 
-        selected = set()
         for readings in candidates.values():
             kinds = set()
             for _, kind, _, item_id in sorted(readings):

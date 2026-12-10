@@ -14,6 +14,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from yarl import URL
 
 from .metadata import ValueMapping, mapped_label, sensor_name, trigger_name
+from .proxmox import derived_items
 from .summary import EntitySelection
 
 ENDPOINT = "api_jsonrpc.php"
@@ -299,6 +300,9 @@ class ZabbixClient:
             self._async_readings(scope, selected),
             self._async_triggers(scope, hosts, inventory),
         )
+        # Keep missing readings in the calculation inventory so totals stay complete.
+        if selection is None or selection.include_summary:
+            items.update(derived_items(selected | items))
         return Snapshot(
             hosts,
             items,

@@ -12,6 +12,10 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.components.sensor.const import DEVICE_CLASS_STATE_CLASSES
 from homeassistant.const import PERCENTAGE, UnitOfTime
 
+from .proxmox import is_summary_key
+
+UPTIME_KEYS = {"system.uptime", "proxmox.node.uptime", "proxmox_ve.node.uptime"}
+
 RATE_UNITS = {
     "bps": "bit/s",
     "Kbps": "kbit/s",
@@ -113,7 +117,7 @@ def sensor_name(name: str, key: str, unit: str | None) -> str:
 
 def item_icon(key: str) -> str | None:
     """Identify common resources by their Zabbix item keys."""
-    if key.partition("[")[0] == "system.uptime":
+    if key.partition("[")[0] in UPTIME_KEYS:
         return "mdi:timer-outline"
     return next(
         (icon for prefixes, icon in RESOURCE_ICONS if key.startswith(prefixes)),
@@ -141,7 +145,7 @@ def sensor_metadata(
         return SensorMetadata(None)
 
     if unit == "uptime" or (
-        key.partition("[")[0] == "system.uptime" and unit in {None, UnitOfTime.SECONDS}
+        key.partition("[")[0] in UPTIME_KEYS and unit in {None, UnitOfTime.SECONDS}
     ):
         unit = UnitOfTime.SECONDS
         device_class = SensorDeviceClass.DURATION
@@ -159,13 +163,17 @@ def sensor_metadata(
             and state_class not in DEVICE_CLASS_STATE_CLASSES[device_class]
         ):
             state_class = None
-    elif device_class in {
-        SensorDeviceClass.TEMPERATURE,
-        SensorDeviceClass.POWER,
-        SensorDeviceClass.DATA_RATE,
-    } or (
-        device_class == SensorDeviceClass.DATA_SIZE
-        and key.startswith(DATA_SIZE_MEASUREMENTS)
+    elif (
+        device_class in {
+            SensorDeviceClass.TEMPERATURE,
+            SensorDeviceClass.POWER,
+            SensorDeviceClass.DATA_RATE,
+        }
+        or (
+            device_class == SensorDeviceClass.DATA_SIZE
+            and key.startswith(DATA_SIZE_MEASUREMENTS)
+        )
+        or (unit in {PERCENTAGE, "B"} and is_summary_key(key))
     ):
         state_class = SensorStateClass.MEASUREMENT
     else:

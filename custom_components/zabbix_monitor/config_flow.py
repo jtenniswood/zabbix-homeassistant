@@ -43,6 +43,7 @@ from .api import (
 from .const import CONF_PENDING_DEVICE_REMOVALS, DOMAIN
 from .coordinator import make_client
 from .entity import async_excluded_host_devices
+from .proxmox import derived_items
 from .summary import (
     CONF_IMPORT_MODE,
     CONF_MANUAL_ENTITIES,
@@ -253,6 +254,9 @@ class ImportSteps:
         selection = EntitySelection.from_options(self._import_options())
         candidate = selection.project(self._preview) if selection else self._preview
         items, triggers = candidate.items, candidate.triggers
+        if self._mode != MODE_MANUAL:
+            items = items | derived_items(items)
+            candidate = replace(candidate, items=items)
         numeric = sum(item.value_type in {"0", "3"} for item in items.values())
         sensors = defaultdict(list)
         for item in items.values():

@@ -30,6 +30,7 @@ from .metadata import (
     item_icon,
     sensor_metadata,
 )
+from .proxmox import DERIVED_PREFIX
 from .service_levels import ServiceLevel
 
 FULL_VALUE = "zabbix_full_value"
@@ -174,6 +175,8 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, str | int | float]:
         """Keep full long values accessible without adding them to Recorder."""
         if (item := self._item) is None:
+            return {}
+        if item.key.startswith(DERIVED_PREFIX):
             return {}
         attributes: dict[str, str | int | float] = {"zabbix_key": item.key}
         if self._reports_used_disk and isinstance(item.value, (int, float)):
