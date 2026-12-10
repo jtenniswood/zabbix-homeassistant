@@ -355,7 +355,7 @@ class ImportSteps:
         saved = self._choices.get(host_id, [])
         defaults = EntitySelection(
             include_summary=self._mode == MODE_SUMMARY
-        ).default_item_ids(self._preview.items)
+        ).project(self._preview).items
         choices = {
             f"item_{item.id}": f"{item.name} ({item.key})"
             for item in self._preview.items.values()
