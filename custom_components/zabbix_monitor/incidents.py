@@ -90,7 +90,10 @@ class IncidentMonitor:
 
     async def async_refresh(self, snapshot: Snapshot, *, events_ready: bool) -> None:
         """Refresh the overview without making imported metrics depend on incident access."""
-        filters = {"source": 0, "object": 0, **self.scope.groups}
+        if self.scope.host_ids == ():
+            self.data = ()
+            return
+        filters = {"source": 0, "object": 0, **self.scope.host_filters}
         if self.scope.tag_name:
             if not snapshot.triggers:
                 self.data = () if snapshot.triggers_available else None

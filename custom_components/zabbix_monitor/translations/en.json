@@ -22,24 +22,27 @@
         }
       },
       "scope": {
-        "title": "Choose what to import",
-        "description": "Choose how Home Assistant creates entities. You can narrow the choices by host group or item tag.",
+        "title": "Choose host groups",
+        "description": "Select groups to see their machines, or continue with all groups visible to your Zabbix account.",
         "data": {
-          "host_groups": "Host groups",
-          "tag_name": "Item tag name",
-          "tag_value": "Item tag value",
-          "import_mode": "Import mode"
+          "host_groups": "Host groups"
         },
-        "data_description": {
-          "host_groups": "Select one or more groups, or leave blank for all groups.",
-          "tag_name": "For example, homeassistant.",
-          "tag_value": "Leave blank to match any value for the given tag.",
-          "import_mode": "Choose manually starts with an empty list. Summary picks a few readings and a Needs attention sensor per device. Full import creates every eligible reading and trigger."
+        "sections": {
+          "tags": {
+            "name": "Filter sensors by item tag",
+            "data": {
+              "tag_name": "Tag name",
+              "tag_value": "Tag value"
+            },
+            "data_description": {
+              "tag_value": "Leave blank to match any value for this tag."
+            }
+          }
         }
       },
       "preview": {
-        "title": "Review the Zabbix import",
-        "description": "This selection has {hosts} devices, {numeric} numeric sensors, {text} text or log sensors, {triggers} individual problem sensors, and {attention} Needs attention sensors.",
+        "title": "Review sensors by machine",
+        "description": "Machines with sensors · {hosts}\n\n{numeric} numeric · {text} text or log · {triggers} problem · {attention} Needs attention\n\n{devices}",
         "data": {
           "preview_action": "Next step"
         }
@@ -52,10 +55,22 @@
         }
       },
       "extra_entities": {
-        "title": "Choose entities",
-        "description": "Select readings and problem triggers for {host}. Clear the list to remove this device’s choices. In Summary mode, these choices are added to the automatic summary.",
+        "title": "Choose sensors for {host}",
+        "description": "Check the readings and problem sensors to include for this machine. In Summary mode, these choices are added to its automatic sensors.",
         "data": {
-          "extra_entities": "Entities"
+          "extra_entities": "Sensors"
+        }
+      },
+      "machines": {
+        "title": "Choose machines",
+        "description": "Choose which machines to include and how to select their sensors.",
+        "data": {
+          "host_ids": "Machines and targets",
+          "import_mode": "Sensor selection",
+          "empty_action": "No monitored machines are visible in these groups"
+        },
+        "data_description": {
+          "import_mode": "Choose manually lets you check sensors for each machine. Summary suggests key readings and a Needs attention sensor. Full import includes every eligible reading and problem sensor."
         }
       }
     },
@@ -76,24 +91,27 @@
   "options": {
     "step": {
       "scope": {
-        "title": "Choose what to import",
-        "description": "Choose how Home Assistant creates entities. You can narrow the choices by host group or item tag.",
+        "title": "Choose host groups",
+        "description": "Select groups to see their machines, or continue with all groups visible to your Zabbix account.",
         "data": {
-          "host_groups": "Host groups",
-          "tag_name": "Item tag name",
-          "tag_value": "Item tag value",
-          "import_mode": "Import mode"
+          "host_groups": "Host groups"
         },
-        "data_description": {
-          "host_groups": "Select one or more groups, or leave blank for all groups.",
-          "tag_name": "For example, homeassistant.",
-          "tag_value": "Leave blank to match any value for the given tag.",
-          "import_mode": "Choose manually starts with an empty list. Summary picks a few readings and a Needs attention sensor per device. Full import creates every eligible reading and trigger."
+        "sections": {
+          "tags": {
+            "name": "Filter sensors by item tag",
+            "data": {
+              "tag_name": "Tag name",
+              "tag_value": "Tag value"
+            },
+            "data_description": {
+              "tag_value": "Leave blank to match any value for this tag."
+            }
+          }
         }
       },
       "preview": {
-        "title": "Review the Zabbix import",
-        "description": "This selection has {hosts} devices, {numeric} numeric sensors, {text} text or log sensors, {triggers} individual problem sensors, and {attention} Needs attention sensors.\n\n**Existing entities excluded by this selection ({removed_count})**\n\n{removed_entities}\n\nPreviously imported entities that leave the selection stop updating. Their IDs are kept for dashboards and automations.",
+        "title": "Review sensors by machine",
+        "description": "Machines with sensors · {hosts}\n\n{numeric} numeric · {text} text or log · {triggers} problem · {attention} Needs attention\n\n{devices}\n\n**Existing entities excluded by this selection ({removed_count})**\n\n{removed_entities}\n\nPreviously imported entities that leave the selection stop updating. Their IDs are kept for dashboards and automations.",
         "data": {
           "preview_action": "Next step"
         }
@@ -106,10 +124,22 @@
         }
       },
       "extra_entities": {
-        "title": "Choose entities",
-        "description": "Select readings and problem triggers for {host}. Clear the list to remove this device’s choices. In Summary mode, these choices are added to the automatic summary.",
+        "title": "Choose sensors for {host}",
+        "description": "Check the readings and problem sensors to include for this machine. In Summary mode, these choices are added to its automatic sensors.",
         "data": {
-          "extra_entities": "Entities"
+          "extra_entities": "Sensors"
+        }
+      },
+      "machines": {
+        "title": "Choose machines",
+        "description": "Choose which machines to include and how to select their sensors.",
+        "data": {
+          "host_ids": "Machines and targets",
+          "import_mode": "Sensor selection",
+          "empty_action": "No monitored machines are visible in these groups"
+        },
+        "data_description": {
+          "import_mode": "Choose manually lets you check sensors for each machine. Summary suggests key readings and a Needs attention sensor. Full import includes every eligible reading and problem sensor."
         }
       }
     },
@@ -132,8 +162,15 @@
     "preview_action": {
       "options": {
         "apply": "Apply this selection",
-        "edit_filters": "Change the import mode or filters",
-        "choose_entities": "Choose entities for a device"
+        "edit_filters": "Change host groups or item tags",
+        "choose_entities": "Choose entities for a device",
+        "edit_machines": "Change machines or sensor selection"
+      }
+    },
+    "empty_action": {
+      "options": {
+        "edit_filters": "Choose other host groups",
+        "wait": "Watch these groups for new machines"
       }
     }
   }

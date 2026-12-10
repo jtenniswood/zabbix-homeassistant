@@ -164,6 +164,16 @@ class FakeZabbix:
                 rows = [
                     row for row in rows if self.host_groups.get(row["hostid"]) in groups
                 ]
+        if "hostids" in params:
+            ids = params["hostids"]
+            if call in {"host.get", "item.get"}:
+                rows = [row for row in rows if row["hostid"] in ids]
+            elif call == "trigger.get":
+                rows = [
+                    row
+                    for row in rows
+                    if any(host["hostid"] in ids for host in row["hosts"])
+                ]
         if ids := params.get("itemids"):
             if call == "trigger.get":
                 rows = [
@@ -231,8 +241,24 @@ async def configure(hass: HomeAssistant, *, scope=None, **settings):
         result["flow_id"], {**SETTINGS, **settings}
     )
     if result["type"] is FlowResultType.FORM and result["step_id"] == "scope":
+        scope = dict(scope or {})
+        mode = scope.pop("import_mode", "full")
+        groups = scope.pop("host_groups", [])
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {"import_mode": "full", **(scope or {})}
+            result["flow_id"],
+            {"host_groups": groups, "tags": scope} if groups else {"tags": scope},
+        )
+        assert result["step_id"] == "machines"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                "import_mode": mode,
+                **(
+                    {"empty_action": "wait"}
+                    if "empty_action" in result["data_schema"].schema
+                    else {}
+                ),
+            },
         )
         assert result["step_id"] == "preview"
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
@@ -375,14 +401,17 @@ async def test_filter_preview_and_options_keep_existing_ids(
     result = await flow.async_configure(
         result["flow_id"],
         {
-            "import_mode": "full",
             "host_groups": ["2"],
-            "tag_name": "homeassistant",
-            "tag_value": "yes",
+            "tags": {"tag_name": "homeassistant", "tag_value": "yes"},
         },
     )
+    assert result["step_id"] == "machines"
+    selector = result["data_schema"].schema["host_ids"]
+    assert [row["value"] for row in selector.config["options"]] == ["100"]
+    result = await flow.async_configure(result["flow_id"], {"import_mode": "full"})
     assert result["step_id"] == "preview"
     assert result["description_placeholders"] == {
+        "devices": "**Office NAS (100)**\n- Disk is full\n- Item 200",
         "hosts": "1",
         "numeric": "1",
         "text": "0",
@@ -403,12 +432,14 @@ async def test_filter_preview_and_options_keep_existing_ids(
     result = await flow.async_configure(
         result["flow_id"],
         {
-            "import_mode": "full",
             "host_groups": ["2"],
-            "tag_name": "homeassistant",
-            "tag_value": "yes",
+            "tags": {"tag_name": "homeassistant", "tag_value": "yes"},
         },
     )
+    assert result["step_id"] == "machines"
+    selector = result["data_schema"].schema["host_ids"]
+    assert [row["value"] for row in selector.config["options"]] == ["100"]
+    result = await flow.async_configure(result["flow_id"], {"import_mode": "full"})
     result = await flow.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
     entry = result["result"]
@@ -427,8 +458,10 @@ async def test_filter_preview_and_options_keep_existing_ids(
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "scope"
     result = await options.async_configure(
-        result["flow_id"], {"host_groups": [], "tag_name": "", "tag_value": ""}
+        result["flow_id"],
+        {"host_groups": [], "tags": {"tag_name": "", "tag_value": ""}},
     )
+    result = await options.async_configure(result["flow_id"], {})
     assert result["step_id"] == "preview"
     await options.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
@@ -794,6 +827,7 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     flow = hass.config_entries.flow
     result = await flow.async_init(DOMAIN, context={"source": "user"})
     result = await flow.async_configure(result["flow_id"], SETTINGS)
+    result = await flow.async_configure(result["flow_id"], {})
     result = await flow.async_configure(result["flow_id"], {"import_mode": "summary"})
     assert result["step_id"] == "preview"
     assert result["description_placeholders"]["attention"] == "2"
@@ -863,6 +897,7 @@ async def test_summary_previews_removals_and_keeps_per_device_extras(
 
     options = hass.config_entries.options
     result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(result["flow_id"], {})
     result = await options.async_configure(
         result["flow_id"], {"import_mode": "summary"}
     )
@@ -915,6 +950,7 @@ async def test_summary_previews_removals_and_keeps_per_device_extras(
     assert hass.states.get(removed).state == STATE_UNAVAILABLE
 
     result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(result["flow_id"], {})
     result = await options.async_configure(result["flow_id"], {"import_mode": "full"})
     assert result["description_placeholders"]["removed_count"] == "2"
     await options.async_configure(result["flow_id"], {})
@@ -1006,7 +1042,12 @@ async def test_configure_preserves_saved_settings(
     options = hass.config_entries.options
     result = await options.async_init(entry.entry_id)
     assert result["step_id"] == "scope"
+    result = await options.async_configure(result["flow_id"], {})
     result = await options.async_configure(result["flow_id"], {"import_mode": "manual"})
+    result = await options.async_configure(
+        result["flow_id"], {"extra_entities": ["item_200"]}
+    )
+    assert "Item 200 stale" in result["description_placeholders"]["devices"]
     await options.async_configure(result["flow_id"], {"preview_action": "apply"})
     await hass.async_block_till_done()
     assert entry.options["import_mode"] == "manual"
@@ -1034,15 +1075,21 @@ async def test_manual_import_setup_and_management(
     result = await flow.async_init(DOMAIN, context={"source": "user"})
     result = await flow.async_configure(result["flow_id"], SETTINGS)
     result = await flow.async_configure(result["flow_id"], {})
-    assert result["description_placeholders"]["hosts"] == "0"
-    # Follow the suggested next action in a new connection.
+    assert result["step_id"] == "machines"
     result = await flow.async_configure(result["flow_id"], {})
-    assert result["step_id"] == "extra_device"
-    result = await flow.async_configure(result["flow_id"], {"host": "100"})
+    assert result["step_id"] == "extra_entities"
+    assert result["description_placeholders"]["host"] == "Office NAS"
     result = await flow.async_configure(
         result["flow_id"], {"extra_entities": ["trigger_300"]}
     )
-    result = await choose(flow, result, "900", ["item_900"])
+    assert result["description_placeholders"]["host"] == "Router"
+    result = await flow.async_configure(
+        result["flow_id"], {"extra_entities": ["item_900"]}
+    )
+    assert result["step_id"] == "preview"
+    assert result["description_placeholders"]["devices"] == (
+        "**Office NAS (100)**\n- Disk is full\n\n**Router (900)**\n- Item 900"
+    )
     assert result["description_placeholders"]["numeric"] == "1"
     assert result["description_placeholders"]["triggers"] == "1"
     assert result["description_placeholders"]["attention"] == "0"
@@ -1075,7 +1122,11 @@ async def test_manual_import_setup_and_management(
 
     async def manage(mode):
         result = await options.async_init(entry.entry_id)
-        return await options.async_configure(result["flow_id"], {"import_mode": mode})
+        result = await options.async_configure(result["flow_id"], {})
+        result = await options.async_configure(result["flow_id"], {"import_mode": mode})
+        while result["step_id"] == "extra_entities":
+            result = await options.async_configure(result["flow_id"], {})
+        return result
 
     result = await manage("manual")
     result = await choose(options, result, "900", [])
@@ -1113,6 +1164,10 @@ async def test_empty_manual_import(hass: HomeAssistant, zabbix: FakeZabbix):
     result = await flow.async_init(DOMAIN, context={"source": "user"})
     result = await flow.async_configure(result["flow_id"], SETTINGS)
     result = await flow.async_configure(result["flow_id"], {})
+    result = await flow.async_configure(result["flow_id"], {"host_ids": []})
+    assert (
+        result["description_placeholders"]["devices"] == "No visible machines selected."
+    )
     result = await flow.async_configure(result["flow_id"], {"preview_action": "apply"})
     await hass.async_block_till_done()
     entry = result["result"]
@@ -1122,3 +1177,55 @@ async def test_empty_manual_import(hass: HomeAssistant, zabbix: FakeZabbix):
     assert [entity.unique_id for entity in entries] == [
         f"{entry.entry_id}_diagnostic_last_poll"
     ]
+
+    last_success = entry.runtime_data.last_success_at
+    zabbix.offline = True
+    await entry.runtime_data.async_refresh()
+    assert not entry.runtime_data.last_update_success
+    assert entry.runtime_data.last_success_at == last_success
+
+
+@pytest.mark.parametrize("mode", ["full", "summary", "manual"])
+async def test_selected_machines_limit_preview_and_polling(
+    hass: HomeAssistant, zabbix: FakeZabbix, mode
+):
+    """Deselect a machine in the same group and keep it excluded after reload."""
+    zabbix.host_groups["900"] = "2"
+    zabbix.hosts.append({"hostid": "900", "name": "Router"})
+    zabbix.items.append(item("910", hostid="900", key_="icmpping"))
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    fid = result["flow_id"]
+    await flow.async_configure(fid, SETTINGS)
+    empty = await flow.async_configure(fid, {"host_groups": ["4"]})
+    assert "empty_action" in empty["data_schema"].schema
+    assert (await flow.async_configure(fid, {}))["step_id"] == "scope"
+    machines = await flow.async_configure(fid, {"host_groups": ["2"]})
+    assert machines["data_schema"]({})["host_ids"] == ["100", "900"]
+    result = await flow.async_configure(fid, {"host_ids": ["900"], "import_mode": mode})
+    if mode == "manual":
+        assert result["description_placeholders"]["host"] == "Router"
+        result = await flow.async_configure(
+            fid, {"extra_entities": ["item_910", "trigger_300"]}
+        )
+    devices = result["description_placeholders"]["devices"]
+    assert (
+        "Router (900)" in devices
+        and "Item 910" in devices
+        and "Office NAS" not in devices
+    )
+    assert ("Disk is full" in devices) == (mode != "summary")
+    assert ("Needs attention" in devices) == (mode == "summary")
+    back = await flow.async_configure(fid, {"preview_action": "edit_machines"})
+    assert back["data_schema"]({})["host_ids"] == ["900"]
+    result = await flow.async_configure(fid, {})
+    if mode == "manual":
+        result = await flow.async_configure(fid, {})
+    assert result["description_placeholders"]["devices"] == devices
+    entry = (await flow.async_configure(fid, {"preview_action": "apply"}))["result"]
+    await hass.async_block_till_done()
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.options["host_ids"] == ["900"]
+    assert set(entry.runtime_data.data.hosts) == {"900"}
+    assert set(entry.runtime_data.data.items) == {"910"}
+    assert entity_id(hass, entry, "sensor", "item_200") is None
