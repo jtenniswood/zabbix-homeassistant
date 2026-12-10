@@ -96,7 +96,6 @@ class LiveZabbix:
                 "type": 2,
                 "value_type": 0,
                 "units": "W",
-                "tags": [{"tag": "homeassistant", "value": "yes"}],
             }
             for index in range(NUMERIC_ITEMS)
         ] + [
@@ -106,18 +105,10 @@ class LiveZabbix:
                 "key_": f"lab.log[{index}]",
                 "type": 2,
                 "value_type": 4,
-                "tags": [{"tag": "homeassistant", "value": "yes"}],
             }
             for index in range(LOG_ITEMS)
         ]
         items += [
-            {
-                "hostid": visible,
-                "name": "Ignored",
-                "key_": "lab.ignored",
-                "type": 2,
-                "value_type": 3,
-            },
             {
                 "hostid": hidden,
                 "name": "Private",
@@ -126,7 +117,7 @@ class LiveZabbix:
                 "value_type": 3,
             },
         ]
-        items[0]["tags"].append({"tag": "ha_summary", "value": "yes"})
+        items[0]["tags"] = [{"tag": "ha_summary", "value": "yes"}]
         item_ids = (await self.call("item.create", items))["itemids"]
         [trigger] = (
             await self.call(
@@ -270,11 +261,7 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     )
     assert result["step_id"] == "scope", result["errors"]
     result = await flow.async_configure(
-        result["flow_id"],
-        {
-            "host_groups": [group],
-            "tags": {"tag_name": "homeassistant", "tag_value": "yes"},
-        },
+        result["flow_id"], {"host_groups": [group]}
     )
     assert result["step_id"] == "machines"
     result = await flow.async_configure(result["flow_id"], {"import_mode": "full"})
@@ -311,7 +298,6 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     assert float(hass.states.get(numeric).state) == 45
     assert hass.states.get(log).attributes["zabbix_full_value"].startswith("sample 45")
     assert hass.states.get(problem).state == "on"
-    assert entity("sensor", f"item_{item_ids[-2]}") is None
     assert entity("sensor", f"item_{item_ids[-1]}") is None
 
     await async_wait_recording_done(hass)
@@ -384,7 +370,8 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     await hass.async_block_till_done()
     assert set(entry.runtime_data.data.items) == {item_ids[0], item_ids[NUMERIC_ITEMS]}
     assert hass.states.get(log).attributes["zabbix_full_value"].startswith("sample 20")
-    assert hass.states.get(problem).state == "unavailable"
+    assert hass.states.get(problem) is None
+    assert entity("binary_sensor", f"trigger_{trigger}") is None
     needs_attention = entity("binary_sensor", f"attention_{host}")
     assert hass.states.get(needs_attention).state == "off"
     assert await send_readings(45)
@@ -406,6 +393,8 @@ async def test_live_device_workload(recorder_mock, hass, enable_custom_integrati
     await hass.async_block_till_done()
     assert not entry.runtime_data.data.items
     assert not entry.runtime_data.data.attention
+    assert entity("binary_sensor", f"trigger_{trigger}") == problem
     assert hass.states.get(problem).state == "on"
-    assert hass.states.get(log).state == "unavailable"
+    assert hass.states.get(log) is None
+    assert entity("sensor", f"item_{item_ids[NUMERIC_ITEMS]}") is None
     assert hass.states.get(overview).state == "1"

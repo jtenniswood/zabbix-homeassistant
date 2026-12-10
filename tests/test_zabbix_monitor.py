@@ -245,7 +245,7 @@ def zabbix():
         yield server
 
 
-async def configure(hass: HomeAssistant, *, scope=None, **settings):
+async def configure(hass: HomeAssistant, *, mode="full", **settings):
     """Submit the integration's UI form."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": "user"}
@@ -255,13 +255,7 @@ async def configure(hass: HomeAssistant, *, scope=None, **settings):
         result["flow_id"], {**SETTINGS, **settings}
     )
     if result["type"] is FlowResultType.FORM and result["step_id"] == "scope":
-        scope = dict(scope or {})
-        mode = scope.pop("import_mode", "full")
-        groups = scope.pop("host_groups", [])
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"],
-            {"host_groups": groups, "tags": scope} if groups else {"tags": scope},
-        )
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
         assert result["step_id"] == "machines"
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -406,49 +400,36 @@ async def test_filter_preview_and_options_keep_existing_ids(
 ):
     """Preview the actual filtered import and preserve IDs when editing it."""
     zabbix.hosts.append({"hostid": "900", "name": "Router"})
-    zabbix.items[0]["tags"] = {"homeassistant": "yes"}
     zabbix.items.append(item("900", hostid="900"))
     flow = hass.config_entries.flow
     result = await flow.async_init(DOMAIN, context={"source": "user"})
     result = await flow.async_configure(result["flow_id"], SETTINGS)
     assert result["step_id"] == "scope"
+    assert set(result["data_schema"].schema) == {"host_groups"}
     result = await flow.async_configure(
-        result["flow_id"],
-        {
-            "host_groups": ["2"],
-            "tags": {"tag_name": "homeassistant", "tag_value": "yes"},
-        },
+        result["flow_id"], {"host_groups": ["2"]}
     )
     assert result["step_id"] == "machines"
     selector = result["data_schema"].schema["host_ids"]
     assert [row["value"] for row in selector.config["options"]] == ["100"]
     result = await flow.async_configure(result["flow_id"], {"import_mode": "full"})
     assert result["step_id"] == "preview"
-    assert result["description_placeholders"] == {
-        "devices": "**Office NAS (100)**\n- Disk is full\n- Item 200",
-        "hosts": "1",
-        "numeric": "1",
-        "text": "0",
-        "triggers": "1",
-        "attention": "0",
-        "removed_count": "0",
-        "removed_entities": "",
-    }
+    preview = result["description_placeholders"]
+    assert preview["hosts"] == "1"
+    assert "Item 202" in preview["devices"]
+    assert "Router" not in preview["devices"]
     assert not hass.config_entries.async_entries(DOMAIN)
     assert any(
-        method == "item.get" and params.get("groupids") == ["2"] and params.get("tags")
+        method == "item.get" and params.get("groupids") == ["2"] and "tags" not in params
         for method, params in zabbix.calls
     )
     result = await flow.async_configure(
         result["flow_id"], {"preview_action": "edit_filters"}
     )
     assert result["step_id"] == "scope"
+    assert set(result["data_schema"].schema) == {"host_groups"}
     result = await flow.async_configure(
-        result["flow_id"],
-        {
-            "host_groups": ["2"],
-            "tags": {"tag_name": "homeassistant", "tag_value": "yes"},
-        },
+        result["flow_id"], {"host_groups": ["2"]}
     )
     assert result["step_id"] == "machines"
     selector = result["data_schema"].schema["host_ids"]
@@ -459,21 +440,21 @@ async def test_filter_preview_and_options_keep_existing_ids(
     entry = result["result"]
     numeric = entity_id(hass, entry, "sensor", "item_200")
     assert numeric and hass.states.get(numeric).state == "12.5"
-    assert entity_id(hass, entry, "sensor", "item_202") is None
+    assert entity_id(hass, entry, "sensor", "item_202") is not None
     assert entity_id(hass, entry, "sensor", "item_900") is None
 
     zabbix.calls.clear()
     await entry.runtime_data.async_refresh()
     assert len(zabbix.calls) == 2
-    assert zabbix.calls[0][1]["itemids"] == ["200"]
+    assert "900" not in zabbix.calls[0][1]["itemids"]
 
     options = hass.config_entries.options
     result = await options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "scope"
+    assert set(result["data_schema"].schema) == {"host_groups"}
     result = await options.async_configure(
-        result["flow_id"],
-        {"host_groups": [], "tags": {"tag_name": "", "tag_value": ""}},
+        result["flow_id"], {"host_groups": []}
     )
     result = await options.async_configure(result["flow_id"], {})
     assert result["step_id"] == "preview"
@@ -1151,10 +1132,67 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     assert hass.states.get(router_health).state == STATE_UNKNOWN
 
 
+@pytest.mark.parametrize(
+    ("expected_keys", "other_keys"),
+    [
+        (
+            (
+                "icmpping",
+                "system.cpu.util",
+                "vm.memory.size[pavailable]",
+                "vfs.fs.dependent.size[/,pfree]",
+            ),
+            (
+                "icmppingsec",
+                "icmppingloss",
+                "system.cpu.util[0,user]",
+                "vm.memory.util",
+                "vfs.fs.size[/,pused]",
+                "vfs.fs.size[/data,pfree]",
+            ),
+        ),
+        (
+            (
+                "vmware.hv.status[url,host]",
+                "vmware.hv.cpu.usage.perf[url,host]",
+                "vmware.hv.memory.used[url,host]",
+                "vmware.hv.datastore.size[url,host,datastore,pfree]",
+            ),
+            (
+                "icmpping",
+                "icmppingsec",
+                "vmware.hv.cpu.usage[url,host]",
+                "vmware.hv.datastore.size[url,host,datastore]",
+                "vmware.vm.cpu.usage[url,guest]",
+            ),
+        ),
+    ],
+)
+async def test_summary_prioritizes_hypervisor_health_and_resources(
+    hass: HomeAssistant, zabbix: FakeZabbix, expected_keys, other_keys
+):
+    """Prefer core host readings over diagnostic, guest, and redundant metrics."""
+    zabbix.hosts[0]["name"] = "Hypervisor"
+    zabbix.items = [
+        item(str(item_id), key_=key)
+        for item_id, key in enumerate((*other_keys, *expected_keys), start=200)
+    ]
+
+    entry = (await configure(hass, mode="summary"))["result"]
+    assert {item.key for item in entry.runtime_data.data.items.values()} == set(
+        expected_keys
+    )
+    for reading in entry.runtime_data.data.items.values():
+        sensor_id = entity_id(hass, entry, "sensor", f"item_{reading.id}")
+        assert hass.states.get(sensor_id).state == "12.5"
+    health_id = entity_id(hass, entry, "binary_sensor", "attention_100")
+    assert hass.states.get(health_id).state == STATE_ON
+
+
 async def test_summary_previews_removals_and_keeps_per_device_extras(
     hass: HomeAssistant, zabbix: FakeZabbix
 ):
-    """Stage extras before applying, retain registry IDs, and restore Full import."""
+    """Preview removals and delete excluded entities only after applying."""
     zabbix.hosts.append({"hostid": "900", "name": "Router"})
     zabbix.items[0]["key_"] = "system.cpu.util"
     zabbix.items.append(item("900", hostid="900", key_="router.uptime"))
@@ -1171,6 +1209,9 @@ async def test_summary_previews_removals_and_keeps_per_device_extras(
     alarm = entity_id(hass, entry, "binary_sensor", "trigger_300")
     registry = entity_registry.async_get(hass)
     registry.async_update_entity(extra_nas, name="My custom log")
+    registry.async_update_entity(
+        removed, hidden_by=entity_registry.RegistryEntryHider.INTEGRATION
+    )
     user_hidden = entity_id(hass, entry, "sensor", "item_201")
     registry.async_update_entity(
         user_hidden, hidden_by=entity_registry.RegistryEntryHider.USER
@@ -1224,11 +1265,9 @@ async def test_summary_previews_removals_and_keeps_per_device_extras(
     assert registry.async_get(extra_nas).name == "My custom log"
     assert hass.states.get(extra_router).state == "12.5"
     assert hass.states.get(alarm).state == STATE_ON
-    assert (
-        registry.async_get(removed).hidden_by
-        is entity_registry.RegistryEntryHider.INTEGRATION
-    )
-    assert hass.states.get(removed).state == STATE_UNAVAILABLE
+    assert registry.async_get(removed) is None
+    assert registry.async_get(user_hidden) is None
+    assert hass.states.get(removed) is None
 
     result = await options.async_init(entry.entry_id)
     result = await options.async_configure(result["flow_id"], {})
@@ -1247,18 +1286,28 @@ async def test_summary_previews_removals_and_keeps_per_device_extras(
 
 async def test_summary_honors_item_tag_scope(hass: HomeAssistant, zabbix: FakeZabbix):
     """Keep hosts outside the tag scope out of the Summary."""
-    zabbix.hosts.append({"hostid": "900", "name": "Router"})
     zabbix.items[0]["tags"] = {"homeassistant": "yes", "ha_summary": "yes"}
+    entry = (await configure(hass, mode="summary"))["result"]
+    zabbix.hosts.append({"hostid": "900", "name": "Router"})
     zabbix.items.append(item("900", hostid="900", key_="icmpping"))
-    result = await configure(
+    await load_saved_options(
         hass,
-        scope={
-            "import_mode": "summary",
-            "tag_name": "homeassistant",
-            "tag_value": "yes",
-        },
+        entry,
+        host_ids=["100", "900"],
+        tag_name="homeassistant",
+        tag_value="yes",
     )
-    entry = result["result"]
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    assert set(result["data_schema"].schema) == {"host_groups"}
+    for step in ("machines", "preview"):
+        result = await options.async_configure(result["flow_id"], {})
+        assert result["step_id"] == step
+    await options.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    assert entry.options["tag_name"] == "homeassistant"
+    assert entry.options["tag_value"] == "yes"
+    assert entry.options["host_ids"] == ["100", "900"]
     assert entity_id(hass, entry, "binary_sensor", "attention_900") is None
     assert (
         hass.states.get(entity_id(hass, entry, "binary_sensor", "attention_100")).state
@@ -1271,9 +1320,9 @@ async def test_tagged_incidents_require_trigger_visibility(
 ):
     """Distinguish an unreadable incident scope from a genuinely empty one."""
     zabbix.items[0]["tags"] = {"room": "office"}
-    entry = (await configure(hass, scope={"tag_name": "room"}))["result"]
+    entry = (await configure(hass))["result"]
     zabbix.problems = [incident("400")]
-    await load_saved_options(hass, entry, import_incidents=True)
+    await load_saved_options(hass, entry, import_incidents=True, tag_name="room")
     overview = entity_id(hass, entry, "sensor", "incidents_open")
     reading = entity_id(hass, entry, "sensor", "item_200")
     assert hass.states.get(overview).state == "1"
@@ -1417,11 +1466,8 @@ async def test_manual_import_setup_and_management(
     await options.async_configure(result["flow_id"], {"preview_action": "apply"})
     await hass.async_block_till_done()
     registry = entity_registry.async_get(hass)
-    assert hass.states.get(reading).state == STATE_UNAVAILABLE
-    assert (
-        registry.async_get(reading).hidden_by
-        is entity_registry.RegistryEntryHider.INTEGRATION
-    )
+    assert hass.states.get(reading) is None
+    assert registry.async_get(reading) is None
 
     result = await manage("summary")
     result = await choose(options, result, "100", ["item_202"])
@@ -1437,6 +1483,43 @@ async def test_manual_import_setup_and_management(
     assert hass.states.get(reading).state == "12.5"
     assert registry.async_get(reading).hidden_by is None
     assert entry.options["summary_extras"] == {"100": ["item_202"]}
+
+
+async def test_import_removals_wait_for_successful_reload(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Retry confirmed cleanup after an outage during the options reload."""
+    entry = (await configure(hass))["result"]
+    reading = entity_id(hass, entry, "sensor", "item_200")
+    alarm = entity_id(hass, entry, "binary_sensor", "trigger_300")
+    poll = entity_id(hass, entry, "sensor", "diagnostic_last_poll")
+    registry = entity_registry.async_get(hass)
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    await options.async_configure(result["flow_id"], {})
+    result = await options.async_configure(
+        result["flow_id"], {"host_ids": [], "import_mode": "full"}
+    )
+    assert result["step_id"] == "preview"
+    assert reading in result["description_placeholders"]["removed_entities"]
+    assert alarm in result["description_placeholders"]["removed_entities"]
+    assert poll not in result["description_placeholders"]["removed_entities"]
+
+    zabbix.offline = True
+    await options.async_configure(result["flow_id"], {"preview_action": "apply"})
+    await hass.async_block_till_done()
+    assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
+    assert registry.async_get(reading) is not None
+    assert registry.async_get(alarm) is not None
+
+    zabbix.offline = False
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get(reading) is None
+    assert registry.async_get(alarm) is None
+    assert registry.async_get(poll) is not None
+    assert hass.states.get(reading) is None
+    assert hass.states.get(alarm) is None
 
 
 async def test_empty_manual_import(hass: HomeAssistant, zabbix: FakeZabbix):

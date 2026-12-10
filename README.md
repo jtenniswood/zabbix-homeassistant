@@ -23,12 +23,14 @@ In manual mode, new items and triggers appear in the picker. You decide which on
 1. Download **Zabbix Monitor** and restart Home Assistant when prompted.
 2. Go to **Settings → Devices & services → Add integration** and select **Zabbix Monitor**.
 3. Enter the URL you use to open Zabbix, for example `https://monitoring.example.com/zabbix`. A full URL ending in `api_jsonrpc.php` also works. Enter your API token and keep TLS verification enabled for a trusted HTTPS certificate.
-4. Select the **Host groups** you want to browse. Leave the groups blank to see all visible machines. Expand **Filter sensors by item tag** if you use Zabbix tags to choose readings.
+4. Select the **Host groups** you want to browse. Leave the groups blank to see all visible machines.
 5. Under **Choose machines**, check the machines or targets to include. With **Choose manually**, you see a sensor checklist for each checked machine in turn. **Summary** picks key readings and a **Needs attention** sensor. **Full import** includes every eligible reading and problem sensor on the checked machines.
 6. Review the sensor names under each machine. You can change machines, groups, or individual choices before selecting **Apply this selection**.
 7. Open the integration's **Devices** list. Select a host to see its item sensors and problem sensors.
 
-To change the import later, choose **Configure** on the integration. Host groups select both items and triggers. An item tag also limits triggers to ones that use at least one matching item. The group picker requires `hostgroup.get`. When access to it is unavailable, you can still import all visible hosts or filter by item tag. Home Assistant checks the selected machines for new items every five minutes and updates readings every minute. To add a new machine, check it in **Configure**. Older installations keep discovering new machines automatically until you apply a machine selection. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
+To change the import later, choose **Configure** on the integration. Host groups select both items and triggers. The group picker requires `hostgroup.get`. When access to it is unavailable, you can still choose from all visible hosts. Home Assistant checks the selected machines for new items every five minutes and updates readings every minute. To add a new machine, check it in **Configure**. Older installations keep discovering new machines automatically until you apply a machine selection. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
+
+Existing imports that were filtered by an item tag keep that filter when you change their import settings.
 
 ## Updates
 
@@ -36,17 +38,15 @@ Each merge to `main` publishes a numbered release with the install ZIP and relea
 
 ## Manage individual entities
 
-In **Settings → Devices & services → Zabbix Monitor → Configure**, choose your groups and machines, then select **Choose manually** to edit the sensor checklist for each machine. The preview lists existing entities that would stop updating. Changes take effect when you apply the preview.
-
-An excluded entity that was previously imported becomes unavailable. Home Assistant keeps its ID and restores it if you select it again. Each Zabbix connection still has a **Last successful connection** sensor.
+In **Settings → Devices & services → Zabbix Monitor → Configure**, choose your groups and machines, then select **Choose manually** to edit the sensor checklist for each machine. The preview lists the existing entities that Home Assistant will remove from the entity registry when you apply the new selection and the integration reloads successfully. Each Zabbix connection still has a **Last successful connection** sensor.
 
 ## Use a smaller device summary
 
-In **Summary** mode, each monitored host gets up to four recognized readings such as reachability, latency, CPU, free storage, or battery charge when the corresponding items exist. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
+In **Summary** mode, each monitored host gets up to four recognized readings. For hosts with resource metrics, Summary prioritizes host status or reachability, overall CPU utilization, memory, and free storage ahead of ping latency and packet loss. It prefers available memory and free disk space when Zabbix supplies them. For VMware hypervisors, it can use the host's overall status, CPU percentage, used memory, and free space on a datastore. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
 
 **Needs attention** turns on for active High or Disaster triggers in the configured import scope. The sensor shows unknown if the token cannot read triggers, or if a serious trigger's state is unknown and no serious problem is currently known.
 
-For an existing installation, go to **Configure** and select **Summary**. Before you apply the change, the preview lists the entity IDs that would stop updating. Add any entities your dashboards or automations depend on as extras. Summary hides excluded entities from default views and stops updating them. Their Home Assistant IDs and any visibility settings you set are kept. Add them back as extras or switch to **Full import** to resume updates. Existing setups keep their current import until you apply a change.
+For an existing installation, go to **Configure** and select **Summary**. Before you apply the change, add any entities your dashboards or automations depend on as extras. You can import a removed entity again by adding it as an extra or switching to **Full import**.
 
 ## Charts, counters, and value maps
 
