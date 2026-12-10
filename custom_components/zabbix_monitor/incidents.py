@@ -94,6 +94,11 @@ class IncidentMonitor:
             self.data = ()
             return
         filters = {"source": 0, "object": 0, **self.scope.host_filters}
+        if self.scope.excluded_host_ids:
+            if not snapshot.hosts:
+                self.data = ()
+                return
+            filters["hostids"] = list(snapshot.hosts)
         if self.scope.tag_name:
             if not snapshot.triggers:
                 self.data = () if snapshot.triggers_available else None

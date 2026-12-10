@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, PropertyMock, patch
 import pytest
 from aiohttp import ClientConnectionError, ClientSession
 from homeassistant import config_entries
+from homeassistant.components.config import device_registry as device_registry_api
 from homeassistant.components.sensor import async_rounded_state
 from homeassistant.const import (
     EVENT_STATE_CHANGED,
@@ -228,7 +229,14 @@ class FakeZabbix:
 def zabbix():
     """Route HTTP requests to the simulated Zabbix server."""
     server = FakeZabbix()
-    with patch.object(ClientSession, "_request", side_effect=server.request):
+    original_request = ClientSession._request
+
+    async def request(session, method, url, **kwargs):
+        if str(url) == ENDPOINT:
+            return await server.request(method, url, **kwargs)
+        return await original_request(session, method, url, **kwargs)
+
+    with patch.object(ClientSession, "_request", request):
         yield server
 
 
@@ -746,9 +754,6 @@ async def test_host_rename_and_retirement(hass: HomeAssistant, zabbix: FakeZabbi
     numeric = entity_id(hass, entry, "sensor", "item_200")
     device_id = entity_registry.async_get(hass).async_get(numeric).device_id
     registry = device_registry.async_get(hass)
-    assert not await async_remove_config_entry_device(
-        hass, entry, registry.async_get(device_id)
-    )
     registry.async_update_device(device_id, name_by_user="My NAS")
 
     zabbix.hosts[0]["name"] = "Renamed NAS"
@@ -769,6 +774,93 @@ async def test_host_rename_and_retirement(hass: HomeAssistant, zabbix: FakeZabbi
         await entry.runtime_data.async_refresh()
     assert hass.states.get(numeric).state == STATE_UNAVAILABLE
     assert await async_remove_config_entry_device(hass, entry, device)
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("discover_machines", [False, True])
+async def test_delete_machine_from_integration_page(
+    hass: HomeAssistant, zabbix: FakeZabbix, hass_ws_client, discover_machines: bool
+):
+    """Persist UI deletion and allow the machine to be selected again."""
+    zabbix.hosts.append({"hostid": "900", "name": "Router"})
+    zabbix.items.append(item("900", hostid="900"))
+    entry = (await configure(hass))["result"]
+    if discover_machines:
+        options = dict(entry.options)
+        options.pop("host_ids")
+        hass.config_entries.async_update_entry(entry, options=options)
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    entities = entity_registry.async_get(hass)
+    devices = device_registry.async_get(hass)
+    machine = entities.async_get(entity_id(hass, entry, "sensor", "item_200"))
+    other = entities.async_get(entity_id(hass, entry, "sensor", "item_900"))
+    connection = entities.async_get(
+        entity_id(hass, entry, "sensor", "diagnostic_last_poll")
+    )
+
+    client = await hass_ws_client(hass)
+    device_registry_api.async_setup(hass)
+    remove_command = (
+        {"type": "config/device_registry/remove"}
+        if hasattr(device_registry_api, "websocket_remove_device")
+        else {
+            "type": "config/device_registry/remove_config_entry",
+            "config_entry_id": entry.entry_id,
+        }
+    )
+    for msg_id, device_id, success in (
+        (1, connection.device_id, False),
+        (2, machine.device_id, True),
+    ):
+        await client.send_json(
+            {
+                "id": msg_id,
+                **remove_command,
+                "device_id": device_id,
+            }
+        )
+        result = await client.receive_json()
+        assert result["success"] is success, result
+
+    await hass.async_block_till_done()
+    assert devices.async_get(machine.device_id) is None
+    assert entities.async_get(machine.entity_id) is None
+    assert hass.states.get(machine.entity_id) is None
+    assert devices.async_get(connection.device_id)
+    assert devices.async_get(other.device_id)
+    assert hass.states.get(other.entity_id).state == "12.5"
+
+    if discover_machines:
+        assert "host_ids" not in entry.options
+        zabbix.hosts.append({"hostid": "901", "name": "New machine"})
+        zabbix.items.append(item("901", hostid="901"))
+        with patch("custom_components.zabbix_monitor.api.INVENTORY_INTERVAL", 0):
+            await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        assert entity_id(hass, entry, "sensor", "item_901")
+    else:
+        assert entry.options["host_ids"] == ["900"]
+
+    assert "100" not in entry.runtime_data.data.hosts
+    assert devices.async_get(machine.device_id) is None
+
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    flow = await hass.config_entries.options.async_configure(flow["flow_id"], {})
+    assert flow["step_id"] == "machines"
+    machine_selector = next(
+        key for key in flow["data_schema"].schema if key == "host_ids"
+    )
+    assert "100" not in machine_selector.default()
+    flow = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"host_ids": ["100", "900"], "import_mode": "full"}
+    )
+    assert flow["step_id"] == "preview"
+    await hass.config_entries.options.async_configure(flow["flow_id"], {})
+    await hass.async_block_till_done()
+    assert "excluded_host_ids" not in entry.options
+    assert hass.states.get(entity_id(hass, entry, "sensor", "item_200")).state == "12.5"
 
 
 async def test_diagnostics_omit_connection_and_reading_data(

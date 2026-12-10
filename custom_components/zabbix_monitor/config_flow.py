@@ -119,14 +119,18 @@ class ImportSteps:
                 {**user_input, **user_input.get("tags", {})}
             )
             if set(scope.group_ids) == set(self._scope.group_ids):
-                scope = replace(scope, host_ids=self._scope.host_ids)
+                scope = replace(
+                    scope,
+                    host_ids=self._scope.host_ids,
+                    excluded_host_ids=self._scope.excluded_host_ids,
+                )
             self._scope = scope
             if scope.tag_value and not scope.tag_name:
                 errors["base"] = "tag_name_required"
             else:
                 try:
                     self._hosts = await self._client.async_hosts(
-                        replace(scope, host_ids=None)
+                        replace(scope, host_ids=None, excluded_host_ids=())
                     )
                 except ZabbixError:
                     errors["base"] = "preview_failed"
@@ -178,7 +182,9 @@ class ImportSteps:
                 return await self.async_step_scope()
             if not empty_group:
                 self._scope = replace(
-                    self._scope, host_ids=tuple(sorted(user_input["host_ids"]))
+                    self._scope,
+                    host_ids=tuple(sorted(user_input["host_ids"])),
+                    excluded_host_ids=(),
                 )
             self._mode = user_input[CONF_IMPORT_MODE]
             try:
@@ -213,7 +219,12 @@ class ImportSteps:
         else:
             fields[
                 vol.Required(
-                    "host_ids", default=list(hosts if selected is None else selected)
+                    "host_ids",
+                    default=(
+                        [key for key in hosts if key not in self._scope.excluded_host_ids]
+                        if selected is None
+                        else list(selected)
+                    ),
                 )
             ] = SelectSelector(
                 SelectSelectorConfig(
@@ -537,6 +548,7 @@ class ZabbixOptionsFlow(ImportSteps, OptionsFlowWithReload):
     def _finish_import(self) -> ConfigFlowResult:
         options = dict(self.config_entry.options)
         options.pop("host_ids", None)
+        options.pop("excluded_host_ids", None)
         return self.async_create_entry(data={**options, **self._import_options()})
 
     def _removed_entity_ids(self, candidate: Snapshot) -> list[str]:

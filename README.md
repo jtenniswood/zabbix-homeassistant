@@ -30,6 +30,8 @@ In manual mode, new items and triggers appear in the picker. You decide which on
 
 To change the import later, choose **Configure** on the integration. Host groups select both items and triggers. An item tag also limits triggers to ones that use at least one matching item. The group picker requires `hostgroup.get`. When access to it is unavailable, you can still import all visible hosts or filter by item tag. Home Assistant checks the selected machines for new items every five minutes and updates readings every minute. To add a new machine, check it in **Configure**. Older installations keep discovering new machines automatically until you apply a machine selection. If some hosts are missing, check that those hosts are monitored and that the token's user can see them in Zabbix. Home Assistant will prompt for a replacement token if Zabbix rejects it.
 
+To remove a machine from Home Assistant, open its three-dot menu on the Zabbix integration page and choose **Delete**. This removes the machine and its entities from the import. You can add the machine again in **Configure**.
+
 ## Updates
 
 Each merge to `main` publishes a numbered release with the install ZIP and release notes. Marketplace and HACS offer the release when they next check for updates. If you added the repository as a link in Marketplace, connect your GitHub account so Marketplace can check for updates. [Home Assistant release and update guide](https://contributors.home-assistant.io/marketplace/guides/releases/)
