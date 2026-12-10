@@ -44,16 +44,24 @@ STATE_CLASS_TAG = "ha_state_class"
 HOST_MACRO = re.compile(r"\{HOST\.(?:HOST|NAME)[1-9]?\}", re.IGNORECASE)
 LABEL_WORD = re.compile(r"(?<![\w./{-])[^\W\d_]+(?![\w./}-])")
 RESOURCE_PERCENTAGE_NAMES = {
-    "system.cpu.util": "CPU usage",
     "vm.memory.util": "Memory usage",
-    "vm.memory.size[pused]": "Memory usage",
-    "vm.memory.size[pavailable]": "Memory available",
 }
 RESOURCE_ICONS = (
     (("system.cpu.",), "mdi:cpu-64-bit"),
     (("vfs.fs.", "vfs.dev."), "mdi:harddisk"),
     (("vm.memory.",), "mdi:memory"),
 )
+FILESYSTEM_SPACE_KEYS = {"vfs.fs.size", "vfs.fs.dependent.size", "vfs.fs.dependent"}
+FILESYSTEM_INODE_KEYS = {"vfs.fs.inode", "vfs.fs.dependent.inode"}
+DATASTORE_KEYS = {"vmware.hv.datastore.size", "vmware.datastore.size"}
+CAPACITY_SCOPE_SIZES = {
+    **dict.fromkeys(FILESYSTEM_SPACE_KEYS | FILESYSTEM_INODE_KEYS, 1),
+    "vm.memory.size": 0,
+    "system.swap.size": 1,
+    "vmware.datastore.size": 2,
+    "vmware.hv.datastore.size": 3,
+}
+PARAMETER_SEPARATOR = re.compile(r',(?=(?:[^"]*"[^"]*")*[^"]*$)')
 NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[KMGTsmhdw]?"
 RANGE = re.compile(rf"^({NUMBER})(?:\s*-\s*({NUMBER}))?$")
 SUFFIXES = {
@@ -88,19 +96,54 @@ def trigger_name(description: str, host_names: Iterable[str]) -> str:
     )
 
 
-def filesystem_percentage(key: str, unit: str | None) -> tuple[str, str] | None:
-    """Get the mount point and percentage mode of a filesystem space item."""
-    kind, _, parameters = key.partition("[")
-    if (
-        unit != PERCENTAGE
-        or kind not in {"vfs.fs.size", "vfs.fs.dependent.size", "vfs.fs.dependent"}
-        or not parameters.endswith("]")
-    ):
+def capacity_key(key: str) -> tuple[str, tuple[str, ...], str] | None:
+    """Split a known capacity item into its key, resource parameters and mode."""
+    stem, _, params = key.partition("[")
+    if stem not in CAPACITY_SCOPE_SIZES:
         return None
-    mount, _, mode = parameters[:-1].rpartition(",")
-    mount = mount.strip().removeprefix('"').removesuffix('"')
-    mode = mode.strip()
-    return (mount, mode) if mount and mode in {"pused", "pfree"} else None
+    parameters = tuple(
+        part.strip().strip('"')
+        for part in PARAMETER_SEPARATOR.split(params.removesuffix("]"))
+    )
+    scope_size = CAPACITY_SCOPE_SIZES[stem]
+    scope = parameters[:scope_size]
+    mode = parameters[scope_size] if len(parameters) > scope_size else ""
+    if stem == "system.swap.size":
+        return stem, (scope[0] or "all",), mode or "free"
+    return stem, scope, mode or "total"
+
+
+def cpu_mode(key: str) -> tuple[str, str]:
+    """Read the CPU and utilization mode, independently of the averaging period."""
+    cpu, _, modes = key.partition("[")[2].removesuffix("]").partition(",")
+    return cpu.strip(' "'), modes.partition(",")[0].strip(' "')
+
+
+def inverts_percentage(key: str, unit: str | None) -> bool:
+    """Identify known percentages that represent unused capacity or idle time."""
+    if unit != PERCENTAGE:
+        return False
+    if key.partition("[")[0] == "system.cpu.util":
+        return cpu_mode(key)[1] == "idle"
+    return bool(
+        (capacity := capacity_key(key)) and capacity[2] in {"pfree", "pavailable"}
+    )
+
+
+def capacity_name(stem: str, scope: tuple[str, ...], percentage: bool) -> str:
+    """Label a used capacity reading while keeping the volume or device visible."""
+    if stem == "vm.memory.size":
+        return "Memory usage" if percentage else "Memory used"
+    if stem == "system.swap.size":
+        label = "Swap usage" if percentage else "Swap used"
+        return f"{label} ({scope[0]})" if scope[0] != "all" else label
+    if stem in DATASTORE_KEYS:
+        label = "Datastore usage" if percentage else "Datastore space used"
+    elif stem in FILESYSTEM_INODE_KEYS:
+        label = "Inode usage" if percentage else "Inodes used"
+    else:
+        label = "Disk usage" if percentage else "Disk space used"
+    return f"{label} ({scope[-1]})"
 
 
 def sensor_name(name: str, key: str, unit: str | None) -> str:
@@ -109,9 +152,12 @@ def sensor_name(name: str, key: str, unit: str | None) -> str:
         return name
     if label := RESOURCE_PERCENTAGE_NAMES.get(key):
         return label
-    if filesystem := filesystem_percentage(key, unit):
-        mount, _ = filesystem
-        return f"Free disk space ({mount})"
+    if key.partition("[")[0] == "system.cpu.util":
+        cpu, mode = cpu_mode(key)
+        if mode == "idle" or (mode in {"", "util"} and cpu in {"", "all"}):
+            return "CPU usage" if cpu in {"", "all"} else f"CPU usage (core {cpu})"
+    if (capacity := capacity_key(key)) and capacity[2] in {"pused", "pfree", "pavailable"}:
+        return capacity_name(*capacity[:2], percentage=True)
     return name
 
 

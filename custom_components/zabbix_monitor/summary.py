@@ -7,9 +7,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.const import PERCENTAGE, UnitOfInformation
+from homeassistant.const import PERCENTAGE
 
-from .metadata import sensor_name
+from .capacity import capacity_totals
+from .metadata import capacity_key, cpu_mode
 from .proxmox import is_summary_key
 
 if TYPE_CHECKING:
@@ -26,7 +27,6 @@ MAX_KEY_READINGS = 4
 SERIOUS_SEVERITY = 4
 HOST_ENTITY_PREFIXES = ("item_", "trigger_", "stale_", "attention_")
 DERIVED_MEMORY_ITEM_PREFIX = "memory_available_percent_"
-MEMORY_AVAILABLE_PERCENT_KEY = "vm.memory.size[pavailable]"
 
 
 def import_entity_keys(snapshot: Snapshot, age_limits: Mapping[str, float]) -> set[str]:
@@ -55,11 +55,12 @@ KEY_READINGS = (
     (
         "memory",
         (
-            MEMORY_AVAILABLE_PERCENT_KEY,
-            "vm.memory.size[available]",
-            "vm.memory.size[free]",
             "vm.memory.util",
             "vm.memory.size[pused]",
+            "vm.memory.size[pavailable]",
+            "vm.memory.size[available]",
+            "vm.memory.size[used]",
+            "vm.memory.size[free]",
             "vmware.hv.memory.used",
         ),
     ),
@@ -70,16 +71,18 @@ KEY_READINGS = (
             "vfs.fs.dependent.size",
             "vfs.fs.dependent",
             "vmware.hv.datastore.size",
+            "vmware.datastore.size",
         ),
     ),
+    ("swap", ("system.swap.size",)),
     ("latency", ("icmppingsec",)),
     ("packet_loss", ("icmppingloss",)),
     ("temperature", ("temperature", "sensor.temperature")),
 )
 
 
-def _preference(item: Item) -> tuple[int, str, int] | None:
-    """Prefer overall resource usage and primary filesystems to per-resource detail."""
+def _preference(item: Item, has_total: bool) -> tuple[int, str, int] | None:
+    """Prefer overall usage, root volumes, and native used percentages."""
     key = item.key.casefold()
     if item.value_type not in {"0", "3"}:
         return None
@@ -87,42 +90,40 @@ def _preference(item: Item) -> tuple[int, str, int] | None:
         for preference, prefix in enumerate(prefixes):
             if key != prefix and not key.startswith(f"{prefix}["):
                 continue
-            if prefix == "system.cpu.util":
-                cpu, _, modes = key.partition("[")[2].removesuffix("]").partition(",")
-                mode = modes.partition(",")[0]
-                if cpu.strip('"') not in {"", "all"} or mode not in {"", "util"}:
+            if kind == "cpu":
+                if item.unit != PERCENTAGE:
                     return None
-            if kind == "storage":
-                mode = key.removesuffix("]").rpartition(",")[2].strip('"')
-                if mode not in {"free", "pfree", "used", "pused"}:
+                if prefix == "system.cpu.util":
+                    cpu, mode = cpu_mode(key)
+                    if cpu not in {"", "all"} or mode not in {"", "util", "idle"}:
+                        return None
+                    if mode == "idle":
+                        preference = len(prefixes)
+            if kind in {"memory", "storage", "swap"} and (parts := capacity_key(key)):
+                _, scope, mode = parts
+                if mode in {"pused", "pfree", "pavailable"} and item.unit != PERCENTAGE:
                     return None
-                primary = key.partition("[")[2].partition(",")[0].strip('"') in {
-                    "/",
-                    "c:",
-                }
-                # Prefer free capacity, then the root/system volume.
-                preference = 2 * (mode in {"used", "pused"}) + (not primary)
+                if mode in {"available", "free"} and not has_total:
+                    return None
+                if kind in {"storage", "swap"}:
+                    if mode not in {"pused", "pfree", "used", "free"}:
+                        return None
+                    preference = ("pused", "pfree", "used", "free").index(mode)
+                    if kind == "storage" and scope not in {("/",), ("c:",)}:
+                        preference += 4
             return priority, kind, preference
     return None
 
 
-def _memory_percentage(available: Item, total: Item | None) -> Item:
-    """Derive a percentage with its own entity ID and source sample time."""
+def _memory_percentage(used: Item, total: Item) -> Item:
+    """Keep the derived entity ID used by earlier versions of the integration."""
     value = None
-    if (
-        available.supported
-        and total is not None
-        and total.supported
-        and isinstance(available.value, (int, float))
-        and isinstance(total.value, (int, float))
-        and 0 <= available.value <= total.value
-        and total.value > 0
-    ):
-        value = available.value / total.value * 100
+    if isinstance(used.value, (int, float)) and isinstance(total.value, (int, float)):
+        value = used.value / total.value * 100
     return replace(
-        available,
-        id=f"{DERIVED_MEMORY_ITEM_PREFIX}{available.id}",
-        name=sensor_name(available.name, MEMORY_AVAILABLE_PERCENT_KEY, PERCENTAGE),
+        used,
+        id=f"{DERIVED_MEMORY_ITEM_PREFIX}{used.id}",
+        name="Memory usage",
         unit=PERCENTAGE,
         value_type="0",
         tags=(),
@@ -148,7 +149,9 @@ class EntitySelection:
             return cls(options.get(CONF_SUMMARY_EXTRAS, {}))
         return None
 
-    def _default_item_ids(self, items: Mapping[str, Item]) -> set[str]:
+    def _default_item_ids(
+        self, items: Mapping[str, Item], totals: Mapping[str, str]
+    ) -> set[str]:
         """Pick a stable, bounded set and prefer items explicitly tagged for Summary."""
         if not self.include_summary:
             return set()
@@ -162,7 +165,7 @@ class EntitySelection:
                 continue
             if ("ha_summary", "yes") in item.tags:
                 candidates[item.host_id].append((-1, item.id, 0, item.id))
-            elif preference := _preference(item):
+            elif preference := _preference(item, item.id in totals):
                 candidates[item.host_id].append((*preference, item.id))
 
         for readings in candidates.values():
@@ -176,34 +179,10 @@ class EntitySelection:
                     break
         return selected
 
-    def _summary_sources(
-        self, inventory: Mapping[str, Item]
-    ) -> tuple[set[str], dict[str, str]]:
-        defaults = self._default_item_ids(inventory)
-        if not defaults:
-            return defaults, {}
-        totals = {
-            item.host_id: item.id
-            for item in inventory.values()
-            if item.key in {"vm.memory.size[total]", "vm.memory.size"}
-            and item.unit == UnitOfInformation.BYTES
-            and item.value_type in {"0", "3"}
-        }
-        memory_sources = {
-            item_id: totals[item.host_id]
-            for item_id in defaults
-            if (item := inventory[item_id]).key == "vm.memory.size[available]"
-            and item.unit == UnitOfInformation.BYTES
-            and item.value_type in {"0", "3"}
-            and ("ha_summary", "yes") not in item.tags
-            and item.host_id in totals
-        }
-        return defaults, memory_sources
-
     def items_to_poll(self, inventory: dict[str, Item]) -> dict[str, Item]:
-        """Poll the selected items and any total-memory inputs."""
-        defaults, memory_sources = self._summary_sources(inventory)
-        required = defaults | set(memory_sources.values())
+        """Select the items used for Summary and the explicitly chosen extras."""
+        totals = capacity_totals(inventory, inventory) if self.include_summary else {}
+        required = self._default_item_ids(inventory, totals)
         extras = self._chosen_ids("item")
         return {
             item.id: item
@@ -213,7 +192,18 @@ class EntitySelection:
 
     def project(self, snapshot: Snapshot) -> Snapshot:
         """Limit entity discovery and optionally derive the host attention states."""
-        defaults, memory_sources = self._summary_sources(snapshot.items)
+        totals = (
+            capacity_totals(snapshot.items, snapshot.items)
+            if self.include_summary
+            else {}
+        )
+        defaults = self._default_item_ids(snapshot.items, totals)
+        memory_sources = {
+            item_id: totals[item_id]
+            for item_id in defaults & totals.keys()
+            if snapshot.items[item_id].key.startswith("vm.memory.size[")
+            and ("ha_summary", "yes") not in snapshot.items[item_id].tags
+        }
         raw_defaults = defaults - memory_sources.keys()
         item_extras = self._chosen_ids("item")
         items = {
@@ -222,9 +212,10 @@ class EntitySelection:
             if item.id in raw_defaults or item.id in item_extras.get(item.host_id, ())
         }
         for source_id, total_id in memory_sources.items():
-            if (available := snapshot.items.get(source_id)) is not None:
-                reading = _memory_percentage(available, snapshot.items.get(total_id))
-                items[reading.id] = reading
+            reading = _memory_percentage(
+                snapshot.items[source_id], snapshot.items[total_id]
+            )
+            items[reading.id] = reading
 
         extras = self._chosen_ids("trigger")
         triggers = {
