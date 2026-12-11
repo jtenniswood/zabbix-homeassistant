@@ -127,15 +127,9 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
 
     @property
     def suggested_display_precision(self) -> int | None:
-        """Suggest display precision for duration, capacity, and percentage readings."""
-        if self.device_class == SensorDeviceClass.DURATION:
-            return 2
-        if (
-            self.suggested_unit_of_measurement is not None
-            or self.native_unit_of_measurement == PERCENTAGE
-        ):
-            return 1
-        return None
+        """Display numeric Zabbix items as whole numbers by default."""
+        item = self._item
+        return 0 if item is not None and item.value_type in {"0", "3"} else None
 
     @property
     def suggested_unit_of_measurement(self) -> str | None:
@@ -307,6 +301,8 @@ class ZabbixIncidentSensor(ZabbixEntity, SensorEntity):
 class ZabbixServiceLevelSensor(ZabbixEntity, SensorEntity):
     """Expose Zabbix's reported availability and remaining downtime budget."""
 
+    _attr_suggested_display_precision = 0
+
     def __init__(
         self,
         entry: ZabbixConfigEntry,
@@ -332,7 +328,6 @@ class ZabbixServiceLevelSensor(ZabbixEntity, SensorEntity):
             self._attr_native_unit_of_measurement = UnitOfTime.SECONDS
         else:
             self._attr_native_unit_of_measurement = PERCENTAGE
-            self._attr_suggested_display_precision = 0
 
     async def async_added_to_hass(self) -> None:
         """Listen for service-level updates independent of item values."""

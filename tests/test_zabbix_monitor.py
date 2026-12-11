@@ -696,7 +696,7 @@ async def test_filesystem_defaults_to_gigabytes(
         assert state.attributes["unit_of_measurement"] == unit
         assert float(state.state) == pytest.approx(value)
 
-    assert async_rounded_state(hass, used, hass.states.get(used)) == "164.0"
+    assert async_rounded_state(hass, used, hass.states.get(used)) == "164"
     entity_registry.async_get(hass).async_update_entity_options(
         used, "sensor", {"unit_of_measurement": "TB"}
     )
@@ -766,7 +766,7 @@ async def test_resource_percentage_names(hass: HomeAssistant, zabbix: FakeZabbix
         if label == "Disk usage (/)":
             assert state.attributes["unit_of_measurement"] == "%"
             assert state.attributes["zabbix_disk_used_percent"] == 13
-            assert async_rounded_state(hass, sensor, state) == "13.0"
+            assert async_rounded_state(hass, sensor, state) == "13"
         else:
             assert "zabbix_disk_used_percent" not in state.attributes
     assert registry.async_get(sensors[1]).name == "Root storage"
@@ -920,7 +920,7 @@ async def test_uptime_defaults_to_days(hass: HomeAssistant, zabbix: FakeZabbix):
 
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    for item_id, formatted in (("200", "10.55"), ("201", "1.00"), ("202", "0.50")):
+    for item_id, formatted in (("200", "11"), ("201", "1"), ("202", "0")):
         sensor_id = entity_id(hass, entry, "sensor", f"item_{item_id}")
         state = hass.states.get(sensor_id)
         assert state.attributes["device_class"] == "duration"
@@ -940,30 +940,41 @@ async def test_uptime_defaults_to_days(hass: HomeAssistant, zabbix: FakeZabbix):
     assert float(state.state) == pytest.approx(911252 / 3600)
 
 
-async def test_percentage_display_precision(hass: HomeAssistant, zabbix: FakeZabbix):
+@pytest.mark.parametrize(
+    ("key", "unit", "default_precision", "initial_display"),
+    [
+        ("vfs.fs.dependent.inode[/,pused]", "%", 1, "99.5"),
+        ("vfs.fs.dependent.size[/,pused]", "%", 1, "99.5"),
+        ("system.cpu.util", "%", 1, "99.5"),
+        ("vm.memory.util", "%", 1, "99.5"),
+        ("icmppingsec", "s", None, "99.527318"),
+        ("custom.numeric", "", None, "99.527318"),
+    ],
+)
+async def test_numeric_display_precision(
+    hass: HomeAssistant,
+    zabbix: FakeZabbix,
+    key: str,
+    unit: str,
+    default_precision: int | None,
+    initial_display: str,
+):
     """Update an existing sensor's display default and retain its exact state."""
-    zabbix.items = [
-        item(
-            "200",
-            key_="vfs.fs.dependent.inode[/System/Volumes/Data,pused]",
-            units="%",
-            lastvalue="99.527318",
-        )
-    ]
+    zabbix.items = [item("200", key_=key, units=unit, lastvalue="99.527318")]
     with patch(
         "custom_components.zabbix_monitor.sensor.ZabbixItemSensor.suggested_display_precision",
         new_callable=PropertyMock,
-        return_value=None,
+        return_value=default_precision,
     ):
         entry = (await configure(hass))["result"]
     sensor = entity_id(hass, entry, "sensor", "item_200")
-    assert async_rounded_state(hass, sensor, hass.states.get(sensor)) == "99.527318"
+    assert async_rounded_state(hass, sensor, hass.states.get(sensor)) == initial_display
 
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     state = hass.states.get(sensor)
     assert state.state == "99.527318"
-    assert async_rounded_state(hass, sensor, state) == "99.5"
+    assert async_rounded_state(hass, sensor, state) == "100"
 
     entity_registry.async_get(hass).async_update_entity_options(
         sensor, "sensor", {"display_precision": 2}
@@ -1479,8 +1490,8 @@ async def test_proxmox_summary_pairs_guest_capacity(hass: HomeAssistant, zabbix:
     readings = (
         ("proxmox_ve.node.qemu.memory.usage[node/pve-a,100]", "B", 4_000_000_000),
         ("proxmox_ve.node.qemu.memory.utilization[node/pve-a,100]", "%", 50),
-        ("proxmox_ve.node.lxc.disk.usage[node/pve-a,101]", "B", 12_000_000_000),
-        ("proxmox_ve.node.lxc.disk.utilization[node/pve-a,101]", "%", 30),
+        ("proxmox_ve.node.lxc.disk.usage[node/pve-a,101]", "B", 12_600_000_000),
+        ("proxmox_ve.node.lxc.disk.utilization[node/pve-a,101]", "%", 31.5),
         ("proxmox.qemu.mem[qemu/102]", "B", 2_000_000_000),
         ("proxmox.qemu.maxmem[qemu/102]", "B", 8_000_000_000),
         ("proxmox.qemu.diskread[qemu/102]", "Bps", 500),
@@ -1494,8 +1505,8 @@ async def test_proxmox_summary_pairs_guest_capacity(hass: HomeAssistant, zabbix:
     expected = {
         "200": ("pve-a VM 100 RAM used", "GB", 4),
         "201": ("pve-a VM 100 RAM usage", "%", 50),
-        "202": ("pve-a LXC 101 disk used", "GB", 12),
-        "203": ("pve-a LXC 101 disk usage", "%", 30),
+        "202": ("pve-a LXC 101 disk used", "GB", 12.6),
+        "203": ("pve-a LXC 101 disk usage", "%", 31.5),
         "204": ("VM 102 RAM used", "GB", 2),
         "100_zabbix_monitor.proxmox.guest_percent.proxmox.qemu.mem[qemu/102]": (
             "VM 102 RAM usage", "%", 25,
@@ -1503,15 +1514,17 @@ async def test_proxmox_summary_pairs_guest_capacity(hass: HomeAssistant, zabbix:
         "100_zabbix_monitor.proxmox.storage_free.proxmox_ve.node.lxc.disk.usage[node/pve-a,101]": (
             "pve-a LXC 101 disk free",
             "GB",
-            28,
+            27.4,
         ),
     }
     assert entry.runtime_data.data.items.keys() == expected.keys()
     for item_id, (name, unit, value) in expected.items():
-        state = hass.states.get(entity_id(hass, entry, "sensor", f"item_{item_id}"))
+        sensor = entity_id(hass, entry, "sensor", f"item_{item_id}")
+        state = hass.states.get(sensor)
         assert state.attributes["friendly_name"].endswith(name)
         assert state.attributes["unit_of_measurement"] == unit
-        assert float(state.state) == value
+        assert float(state.state) == pytest.approx(value)
+        assert async_rounded_state(hass, sensor, state) == f"{value:.0f}"
 
 
 @pytest.mark.parametrize("mode", ["summary", "full"])
@@ -1590,7 +1603,10 @@ async def test_legacy_proxmox_node_and_cluster_utilization(
             if key == "cluster.memory.used" and mode == "summary"
             else value
         )
-        assert float(hass.states.get(sensor_id).state) == pytest.approx(display_value)
+        state = hass.states.get(sensor_id)
+        assert float(state.state) == pytest.approx(display_value)
+        if reading.unit == "%":
+            assert async_rounded_state(hass, sensor_id, state) == f"{value:.0f}"
         aggregate_ids[key] = sensor_id
     if mode == "full":
         assert (
@@ -1778,7 +1794,7 @@ async def test_summary_derives_mac_memory_percentage(
         assert state.attributes["friendly_name"].endswith("Memory usage")
         assert state.attributes["unit_of_measurement"] == "%"
         assert float(state.state) == pytest.approx(59.9)
-        assert async_rounded_state(hass, sensor_id, state) == "59.9"
+        assert async_rounded_state(hass, sensor_id, state) == "60"
     for item_id in ("200", "203"):
         amount = entity_id(hass, entry, "sensor", f"item_{item_id}")
         state = hass.states.get(amount)
