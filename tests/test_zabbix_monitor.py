@@ -920,7 +920,7 @@ async def test_uptime_defaults_to_days(hass: HomeAssistant, zabbix: FakeZabbix):
 
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    for item_id, formatted in (("200", "10.55"), ("201", "1.00"), ("202", "0.50")):
+    for item_id, formatted in (("200", "11"), ("201", "1"), ("202", "0")):
         sensor_id = entity_id(hass, entry, "sensor", f"item_{item_id}")
         state = hass.states.get(sensor_id)
         assert state.attributes["device_class"] == "duration"
@@ -941,28 +941,26 @@ async def test_uptime_defaults_to_days(hass: HomeAssistant, zabbix: FakeZabbix):
 
 
 @pytest.mark.parametrize(
-    ("key", "default_precision", "initial_display", "updated_display"),
+    ("key", "unit", "default_precision", "initial_display"),
     [
-        ("vfs.fs.dependent.inode[/,pused]", None, "99.527318", "99.5"),
-        ("vfs.fs.dependent.size[/,pused]", 1, "99.5", "100"),
-        ("system.cpu.util", 1, "99.5", "100"),
-        ("vm.memory.util", 1, "99.5", "100"),
-        ("vmware.hv.cpu.usage.perf[url,host]", 1, "99.5", "100"),
-        ("vmware.vm.cpu.usage[url,guest]", 1, "99.5", "100"),
-        ("proxmox_ve.cluster.cpu.utilization", 1, "99.5", "100"),
-        ("proxmox.qemu.cpu[100]", 1, "99.5", "100"),
+        ("vfs.fs.dependent.inode[/,pused]", "%", 1, "99.5"),
+        ("vfs.fs.dependent.size[/,pused]", "%", 1, "99.5"),
+        ("system.cpu.util", "%", 1, "99.5"),
+        ("vm.memory.util", "%", 1, "99.5"),
+        ("icmppingsec", "s", None, "99.527318"),
+        ("custom.numeric", "", None, "99.527318"),
     ],
 )
-async def test_percentage_display_precision(
+async def test_numeric_display_precision(
     hass: HomeAssistant,
     zabbix: FakeZabbix,
     key: str,
+    unit: str,
     default_precision: int | None,
     initial_display: str,
-    updated_display: str,
 ):
     """Update an existing sensor's display default and retain its exact state."""
-    zabbix.items = [item("200", key_=key, units="%", lastvalue="99.527318")]
+    zabbix.items = [item("200", key_=key, units=unit, lastvalue="99.527318")]
     with patch(
         "custom_components.zabbix_monitor.sensor.ZabbixItemSensor.suggested_display_precision",
         new_callable=PropertyMock,
@@ -976,7 +974,7 @@ async def test_percentage_display_precision(
     await hass.async_block_till_done()
     state = hass.states.get(sensor)
     assert state.state == "99.527318"
-    assert async_rounded_state(hass, sensor, state) == updated_display
+    assert async_rounded_state(hass, sensor, state) == "100"
 
     entity_registry.async_get(hass).async_update_entity_options(
         sensor, "sensor", {"display_precision": 2}
@@ -1526,8 +1524,7 @@ async def test_proxmox_summary_pairs_guest_capacity(hass: HomeAssistant, zabbix:
         assert state.attributes["friendly_name"].endswith(name)
         assert state.attributes["unit_of_measurement"] == unit
         assert float(state.state) == pytest.approx(value)
-        display = f"{value:.0f}" if unit == "%" or "disk" in name else f"{value:.1f}"
-        assert async_rounded_state(hass, sensor, state) == display
+        assert async_rounded_state(hass, sensor, state) == f"{value:.0f}"
 
 
 @pytest.mark.parametrize("mode", ["summary", "full"])

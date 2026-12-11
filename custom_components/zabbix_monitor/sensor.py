@@ -22,28 +22,17 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import Host, Item
-from .capacity import (
-    FREE_SPACE_ITEM_PREFIX,
-    PAIRED_CAPACITY_KEYS,
-    STORAGE_CAPACITY_KEYS,
-)
+from .capacity import FREE_SPACE_ITEM_PREFIX, PAIRED_CAPACITY_KEYS
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
 from .metadata import (
     FILESYSTEM_SPACE_KEYS,
-    MEMORY_CAPACITY_KEYS,
-    SIZE_UNITS,
     SensorMetadata,
     capacity_key,
     item_icon,
     sensor_metadata,
 )
-from .proxmox import (
-    DERIVED_PREFIX,
-    is_proxmox_cpu_or_memory_percentage,
-    is_proxmox_storage_capacity,
-    summary_name,
-)
+from .proxmox import DERIVED_PREFIX, summary_name
 from .service_levels import ServiceLevel
 
 FULL_VALUE = "zabbix_full_value"
@@ -138,31 +127,9 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
 
     @property
     def suggested_display_precision(self) -> int | None:
-        """Suggest display precision for duration, capacity, and percentage readings."""
-        if self.device_class == SensorDeviceClass.DURATION:
-            return 2
-        if (
-            (item := self._item) is not None
-            and item.value_type in {"0", "3"}
-            and (item.unit == PERCENTAGE or item.unit in SIZE_UNITS)
-        ):
-            capacity = capacity_key(item.key)
-            if (
-                capacity is not None and capacity[0] in STORAGE_CAPACITY_KEYS
-            ) or is_proxmox_storage_capacity(item.key):
-                return 0
-            if item.unit == PERCENTAGE and (
-                (capacity is not None and capacity[0] in MEMORY_CAPACITY_KEYS)
-                or item.key.startswith(("system.cpu.", "vmware.hv.cpu.", "vmware.vm.cpu."))
-                or is_proxmox_cpu_or_memory_percentage(item.key)
-            ):
-                return 0
-        if (
-            self.suggested_unit_of_measurement is not None
-            or self.native_unit_of_measurement == PERCENTAGE
-        ):
-            return 1
-        return None
+        """Display numeric Zabbix items as whole numbers by default."""
+        item = self._item
+        return 0 if item is not None and item.value_type in {"0", "3"} else None
 
     @property
     def suggested_unit_of_measurement(self) -> str | None:
@@ -334,6 +301,8 @@ class ZabbixIncidentSensor(ZabbixEntity, SensorEntity):
 class ZabbixServiceLevelSensor(ZabbixEntity, SensorEntity):
     """Expose Zabbix's reported availability and remaining downtime budget."""
 
+    _attr_suggested_display_precision = 0
+
     def __init__(
         self,
         entry: ZabbixConfigEntry,
@@ -359,7 +328,6 @@ class ZabbixServiceLevelSensor(ZabbixEntity, SensorEntity):
             self._attr_native_unit_of_measurement = UnitOfTime.SECONDS
         else:
             self._attr_native_unit_of_measurement = PERCENTAGE
-            self._attr_suggested_display_precision = 0
 
     async def async_added_to_hass(self) -> None:
         """Listen for service-level updates independent of item values."""
