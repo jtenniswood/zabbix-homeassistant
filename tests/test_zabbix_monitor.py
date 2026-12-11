@@ -945,6 +945,12 @@ async def test_uptime_defaults_to_days(hass: HomeAssistant, zabbix: FakeZabbix):
     [
         ("vfs.fs.dependent.inode[/,pused]", None, "99.527318", "99.5"),
         ("vfs.fs.dependent.size[/,pused]", 1, "99.5", "100"),
+        ("system.cpu.util", 1, "99.5", "100"),
+        ("vm.memory.util", 1, "99.5", "100"),
+        ("vmware.hv.cpu.usage.perf[url,host]", 1, "99.5", "100"),
+        ("vmware.vm.cpu.usage[url,guest]", 1, "99.5", "100"),
+        ("proxmox_ve.cluster.cpu.utilization", 1, "99.5", "100"),
+        ("proxmox.qemu.cpu[100]", 1, "99.5", "100"),
     ],
 )
 async def test_percentage_display_precision(
@@ -1520,7 +1526,7 @@ async def test_proxmox_summary_pairs_guest_capacity(hass: HomeAssistant, zabbix:
         assert state.attributes["friendly_name"].endswith(name)
         assert state.attributes["unit_of_measurement"] == unit
         assert float(state.state) == pytest.approx(value)
-        display = f"{value:.0f}" if "disk" in name else f"{value:.1f}"
+        display = f"{value:.0f}" if unit == "%" or "disk" in name else f"{value:.1f}"
         assert async_rounded_state(hass, sensor, state) == display
 
 
@@ -1600,7 +1606,10 @@ async def test_legacy_proxmox_node_and_cluster_utilization(
             if key == "cluster.memory.used" and mode == "summary"
             else value
         )
-        assert float(hass.states.get(sensor_id).state) == pytest.approx(display_value)
+        state = hass.states.get(sensor_id)
+        assert float(state.state) == pytest.approx(display_value)
+        if reading.unit == "%":
+            assert async_rounded_state(hass, sensor_id, state) == f"{value:.0f}"
         aggregate_ids[key] = sensor_id
     if mode == "full":
         assert (
@@ -1788,7 +1797,7 @@ async def test_summary_derives_mac_memory_percentage(
         assert state.attributes["friendly_name"].endswith("Memory usage")
         assert state.attributes["unit_of_measurement"] == "%"
         assert float(state.state) == pytest.approx(59.9)
-        assert async_rounded_state(hass, sensor_id, state) == "59.9"
+        assert async_rounded_state(hass, sensor_id, state) == "60"
     for item_id in ("200", "203"):
         amount = entity_id(hass, entry, "sensor", f"item_{item_id}")
         state = hass.states.get(amount)

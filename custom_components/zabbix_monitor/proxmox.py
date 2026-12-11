@@ -204,6 +204,33 @@ def is_proxmox_storage_capacity(key: str) -> bool:
     }
 
 
+def is_proxmox_cpu_or_memory_percentage(key: str) -> bool:
+    """Recognize CPU and memory percentages from both template generations."""
+    if key.startswith(GUEST_PERCENT_PREFIX):
+        source = key.removeprefix(GUEST_PERCENT_PREFIX)
+        return (resource := _resource(source)) is not None and resource[1] in {
+            "mem",
+            "memory.usage",
+        }
+    if key.startswith(DERIVED_PREFIX):
+        metric = key.removeprefix(DERIVED_PREFIX).partition("[")[0]
+        return metric in {"cluster.cpu", "cluster.memory", "memory"}
+    if (resource := _resource(key)) is not None:
+        return resource[1] in {
+            "cpu",
+            "cpu.utilization",
+            "iowait",
+            "mem.utilization",
+            "memory.utilization",
+        }
+    stem = key.partition("[")[0]
+    return any(
+        stem.removeprefix(prefix) in {"cpu", "cpu.utilization"}
+        for prefix in GUEST_CAPACITY
+        if stem.startswith(prefix)
+    )
+
+
 def summary_name(key: str, original_name: str) -> str | None:
     """Label CPU and used capacity readings selected for Summary."""
     if key.startswith((GUEST_PERCENT_PREFIX, STORAGE_FREE_PREFIX)):

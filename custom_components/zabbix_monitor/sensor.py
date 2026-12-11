@@ -31,13 +31,19 @@ from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
 from .metadata import (
     FILESYSTEM_SPACE_KEYS,
+    MEMORY_CAPACITY_KEYS,
     SIZE_UNITS,
     SensorMetadata,
     capacity_key,
     item_icon,
     sensor_metadata,
 )
-from .proxmox import DERIVED_PREFIX, is_proxmox_storage_capacity, summary_name
+from .proxmox import (
+    DERIVED_PREFIX,
+    is_proxmox_cpu_or_memory_percentage,
+    is_proxmox_storage_capacity,
+    summary_name,
+)
 from .service_levels import ServiceLevel
 
 FULL_VALUE = "zabbix_full_value"
@@ -144,6 +150,12 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
             if (
                 capacity is not None and capacity[0] in STORAGE_CAPACITY_KEYS
             ) or is_proxmox_storage_capacity(item.key):
+                return 0
+            if item.unit == PERCENTAGE and (
+                (capacity is not None and capacity[0] in MEMORY_CAPACITY_KEYS)
+                or item.key.startswith(("system.cpu.", "vmware.hv.cpu.", "vmware.vm.cpu."))
+                or is_proxmox_cpu_or_memory_percentage(item.key)
+            ):
                 return 0
         if (
             self.suggested_unit_of_measurement is not None
