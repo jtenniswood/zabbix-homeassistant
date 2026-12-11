@@ -186,6 +186,24 @@ def is_proxmox_reading(key: str) -> bool:
     return key.startswith(DERIVED_PREFIX) or _resource(key) is not None
 
 
+def is_proxmox_storage_capacity(key: str) -> bool:
+    """Recognize reported and calculated disk space and usage readings."""
+    if key.startswith(STORAGE_FREE_PREFIX):
+        return True
+    if key.startswith(DERIVED_PREFIX) and key.removeprefix(DERIVED_PREFIX).startswith(
+        ("root[", "storage[")
+    ):
+        return True
+    if (resource := _resource(key.removeprefix(GUEST_PERCENT_PREFIX))) is None:
+        return False
+    family, metric, _, pool = resource
+    return metric in STORAGE_CAPACITY.get((family, bool(pool)), ()) or metric in {
+        "disk.utilization",
+        "storage.utilization",
+        "utilization",
+    }
+
+
 def summary_name(key: str, original_name: str) -> str | None:
     """Label CPU and used capacity readings selected for Summary."""
     if key.startswith((GUEST_PERCENT_PREFIX, STORAGE_FREE_PREFIX)):

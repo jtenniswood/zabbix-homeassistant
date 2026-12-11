@@ -22,17 +22,22 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import Host, Item
-from .capacity import FREE_SPACE_ITEM_PREFIX, PAIRED_CAPACITY_KEYS
+from .capacity import (
+    FREE_SPACE_ITEM_PREFIX,
+    PAIRED_CAPACITY_KEYS,
+    STORAGE_CAPACITY_KEYS,
+)
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
 from .metadata import (
     FILESYSTEM_SPACE_KEYS,
+    SIZE_UNITS,
     SensorMetadata,
     capacity_key,
     item_icon,
     sensor_metadata,
 )
-from .proxmox import DERIVED_PREFIX, summary_name
+from .proxmox import DERIVED_PREFIX, is_proxmox_storage_capacity, summary_name
 from .service_levels import ServiceLevel
 
 FULL_VALUE = "zabbix_full_value"
@@ -130,6 +135,16 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         """Suggest display precision for duration, capacity, and percentage readings."""
         if self.device_class == SensorDeviceClass.DURATION:
             return 2
+        if (
+            (item := self._item) is not None
+            and item.value_type in {"0", "3"}
+            and (item.unit == PERCENTAGE or item.unit in SIZE_UNITS)
+        ):
+            capacity = capacity_key(item.key)
+            if (
+                capacity is not None and capacity[0] in STORAGE_CAPACITY_KEYS
+            ) or is_proxmox_storage_capacity(item.key):
+                return 0
         if (
             self.suggested_unit_of_measurement is not None
             or self.native_unit_of_measurement == PERCENTAGE
