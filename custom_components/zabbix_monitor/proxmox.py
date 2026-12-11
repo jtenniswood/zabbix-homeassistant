@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 LEGACY_NODE = "proxmox.node."
 DERIVED_PREFIX = "zabbix_monitor.proxmox."
 GUEST_PERCENT_PREFIX = f"{DERIVED_PREFIX}guest_percent."
+STORAGE_FREE_PREFIX = f"{DERIVED_PREFIX}storage_free."
 GUEST_CAPACITY = {
     "proxmox_ve.node.qemu.": (
         ("memory.usage", "memory.maxmem", "memory.utilization", "RAM"),
@@ -80,6 +81,16 @@ NATIVE_CLUSTER_METRICS = frozenset(
 STORAGE_METRICS = frozenset({"used", "total", "utilization"})
 NATIVE_NODE_STORAGE_METRICS = {"disk.smart"} | {
     f"storage.{name}" for name in STORAGE_METRICS
+}
+STORAGE_CAPACITY = {
+    ("cluster", False): ("storage.used", "storage.total"),
+    ("node", False): ("disk", "maxdisk"),
+    ("node", True): ("storage.used", "storage.total"),
+    ("storage", False): ("used", "total"),
+    ("legacy", False): ("rootused", "roottotal"),
+    ("legacy", True): ("disk", "maxdisk"),
+    ("proxmox_ve.node.lxc.", True): ("disk.usage", "disk.maxdisk"),
+    ("proxmox.lxc.", False): ("disk", "maxdisk"),
 }
 
 # Proxmox node and storage IDs may contain a slash or be quoted in an item key.
@@ -177,7 +188,7 @@ def is_proxmox_reading(key: str) -> bool:
 
 def summary_name(key: str, original_name: str) -> str | None:
     """Label CPU and used capacity readings selected for Summary."""
-    if key.startswith(GUEST_PERCENT_PREFIX):
+    if key.startswith((GUEST_PERCENT_PREFIX, STORAGE_FREE_PREFIX)):
         return original_name
     if key.startswith(DERIVED_PREFIX):
         if (match := KEY.fullmatch(key.removeprefix(DERIVED_PREFIX))) is None:
@@ -224,14 +235,14 @@ def is_summary_input(key: str) -> bool:
     resource = _resource(key)
     if resource is None:
         return False
-    family, metric, _, _ = resource
+    family, metric, _, pool = resource
+    if (storage := STORAGE_CAPACITY.get((family, bool(pool)))) and metric == storage[1]:
+        return True
     if family in GUEST_CAPACITY:
         return any(metric == total for _, total, _, _ in GUEST_CAPACITY[family])
     return resource[:2] in {
         ("legacy", "online"),
         ("legacy", "memtotal"),
-        ("legacy", "roottotal"),
-        ("legacy", "maxdisk"),
     }
 
 
@@ -252,16 +263,23 @@ def _ratio(used: float, total: float) -> float | None:
     return used / total * 100 if total > 0 and used <= total else None
 
 
-def derived_items(items: Mapping[str, Item]) -> dict[str, Item]:
-    """Calculate missing utilization and legacy cluster capacity."""
+def derived_items(
+    items: Mapping[str, Item], *, include_free_space: bool = False
+) -> dict[str, Item]:
+    """Calculate utilization, legacy cluster capacity, and Summary free space."""
     nodes = defaultdict(dict)
     pools = defaultdict(dict)
     guests = defaultdict(dict)
     native_cluster = defaultdict(set)
+    storage = defaultdict(dict)
     for item in items.values():
         if (resource := _resource(item.key)) is None:
             continue
         family, metric, node, pool = resource
+        if include_free_space and metric in STORAGE_CAPACITY.get(
+            (family, bool(pool)), ()
+        ):
+            storage[item.host_id, family, node, pool][metric] = item
         if family == "legacy":
             if pool:
                 pools[item.host_id, node, pool][metric] = item
@@ -307,6 +325,29 @@ def derived_items(items: Mapping[str, Item]) -> dict[str, Item]:
                 return None
             values.append(value)
         return values
+
+    for (host, family, node, pool), metrics in storage.items():
+        used_key, total_key = STORAGE_CAPACITY[family, bool(pool)]
+        if used_key not in metrics or total_key not in metrics:
+            continue
+        source = metrics[used_key]
+        name = summary_name(source.key, source.name)
+        assert name is not None
+        if family == "legacy":
+            used = reading(host, node, source, "B")
+            total = reading(host, node, metrics[total_key], "B")
+        else:
+            used = _value(source, "B")
+            total = _value(metrics[total_key], "B")
+        add(
+            source,
+            f"storage_free.{source.key}",
+            f"{name.removesuffix(' used')} free",
+            "B",
+            total - used
+            if used is not None and total is not None and 0 <= used <= total and total > 0
+            else None,
+        )
 
     def usage(host: str, node: str, pool: str, metrics: dict[str, Item]) -> None:
         pairs = (

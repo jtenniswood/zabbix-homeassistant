@@ -255,7 +255,11 @@ class ImportSteps:
         candidate = self._preview
         if self._mode != MODE_MANUAL:
             candidate = replace(
-                candidate, items=candidate.items | derived_items(candidate.items)
+                candidate,
+                items=candidate.items
+                | derived_items(
+                    candidate.items, include_free_space=self._mode == MODE_SUMMARY
+                ),
             )
         if selection:
             candidate = selection.project(candidate)

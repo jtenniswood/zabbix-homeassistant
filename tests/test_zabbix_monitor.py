@@ -1237,7 +1237,7 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     result = await flow.async_configure(result["flow_id"], {"import_mode": "summary"})
     assert result["step_id"] == "preview"
     assert result["description_placeholders"]["attention"] == "2"
-    assert result["description_placeholders"]["numeric"] == "7"
+    assert result["description_placeholders"]["numeric"] == "8"
     assert result["description_placeholders"]["text"] == "1"
     assert result["description_placeholders"]["triggers"] == "0"
     result = await flow.async_configure(result["flow_id"], {})
@@ -1250,6 +1250,7 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
         "203",
         "204",
         "206",
+        "capacity_free_amount_203",
         "capacity_used_percent_203",
         "900",
         "901",
@@ -1262,6 +1263,11 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     assert float(hass.states.get(disk).state) == 1
     disk_pct = entity_id(hass, entry, "sensor", "item_capacity_used_percent_203")
     assert float(hass.states.get(disk_pct).state) == 25
+    free_id = entity_id(hass, entry, "sensor", "item_capacity_free_amount_203")
+    free_state = hass.states.get(free_id)
+    assert free_state.attributes["friendly_name"].endswith("Disk space free (/)")
+    assert free_state.attributes["unit_of_measurement"] == "GB"
+    assert float(free_state.state) == 3
     assert entity_id(hass, entry, "binary_sensor", "trigger_300") is None
     nas_health = entity_id(hass, entry, "binary_sensor", "attention_100")
     router_health = entity_id(hass, entry, "binary_sensor", "attention_900")
@@ -1285,10 +1291,50 @@ async def test_summary_picks_key_readings_and_groups_serious_problems(
     ]
     assert set(polled) == {"200", "203", "204", "206", "207", "900", "901", "902"}
 
+    zabbix.items[7]["state"] = "1"
+    await entry.runtime_data.async_refresh()
+    assert float(hass.states.get(free_id).state) == 3
+    assert hass.states.get(disk).state == STATE_UNKNOWN
+
     zabbix.denied_method = "trigger.get"
     await entry.runtime_data.async_refresh()
     assert hass.states.get(nas_health).state == STATE_UNKNOWN
     assert hass.states.get(router_health).state == STATE_UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("mode", "unit", "value", "total", "expected"),
+    [
+        ("free", "MB", 0, None, 0),
+        ("available", "MB", 1250, None, 1.25),
+        ("used", "B", 1_000_000_000, 4_000_000_000, 3),
+        ("pused", "%", 25, None, None),
+    ],
+)
+async def test_summary_disk_space_free_sources(
+    hass: HomeAssistant, zabbix: FakeZabbix, mode, unit, value, total, expected
+):
+    """Use a matching capacity input or a reported free amount by itself."""
+    zabbix.items = [
+        item("200", key_=f"vfs.fs.size[/,{mode}]", units=unit, lastvalue=str(value)),
+        item(
+            "201", key_="vfs.fs.size[/other,total]", units="B", lastvalue="9000000000"
+        ),
+    ]
+    if total is not None:
+        zabbix.items.append(
+            item("202", key_="vfs.fs.size[/,total]", units="B", lastvalue=str(total))
+        )
+    entry = (await configure(hass, mode="summary"))["result"]
+    free_id = entity_id(hass, entry, "sensor", "item_capacity_free_amount_200")
+    if expected is None:
+        assert free_id is None
+    else:
+        state = hass.states.get(free_id)
+        assert state.attributes["unit_of_measurement"] == "GB"
+        assert float(state.state) == expected
+        if mode in {"available", "free"}:
+            assert entity_id(hass, entry, "sensor", "item_200") is None
 
 
 async def test_summary_excludes_zabbix_agent_availability(
@@ -1407,6 +1453,7 @@ async def test_summary_pairs_vmware_capacity_for_the_same_guest_and_volume(
         "capacity_used_percent_200": ("Memory usage", "%", 37.5),
         "202": ("Disk usage (/)", "%", 25),
         "capacity_used_amount_202": ("Disk space used (/)", "GB", 10),
+        "capacity_free_amount_202": ("Disk space free (/)", "GB", 30),
     }
     assert entry.runtime_data.data.items.keys() == expected.keys()
     for item_id, (name, unit, value) in expected.items():
@@ -1418,7 +1465,9 @@ async def test_summary_pairs_vmware_capacity_for_the_same_guest_and_volume(
     zabbix.items[3]["state"] = "1"
     await entry.runtime_data.async_refresh()
     amount = entity_id(hass, entry, "sensor", "item_capacity_used_amount_202")
+    free = entity_id(hass, entry, "sensor", "item_capacity_free_amount_202")
     assert hass.states.get(amount).state == STATE_UNKNOWN
+    assert hass.states.get(free).state == STATE_UNKNOWN
     zabbix.items.pop(3)
     await entry.runtime_data.async_refresh()
     assert hass.states.get(amount).state == STATE_UNKNOWN
@@ -1435,6 +1484,7 @@ async def test_proxmox_summary_pairs_guest_capacity(hass: HomeAssistant, zabbix:
         ("proxmox.qemu.mem[qemu/102]", "B", 2_000_000_000),
         ("proxmox.qemu.maxmem[qemu/102]", "B", 8_000_000_000),
         ("proxmox.qemu.diskread[qemu/102]", "Bps", 500),
+        ("proxmox_ve.node.lxc.disk.maxdisk[node/pve-a,101]", "B", 40_000_000_000),
     )
     zabbix.items = [
         item(str(index), key_=key, units=unit, lastvalue=str(value))
@@ -1449,6 +1499,11 @@ async def test_proxmox_summary_pairs_guest_capacity(hass: HomeAssistant, zabbix:
         "204": ("VM 102 RAM used", "GB", 2),
         "100_zabbix_monitor.proxmox.guest_percent.proxmox.qemu.mem[qemu/102]": (
             "VM 102 RAM usage", "%", 25,
+        ),
+        "100_zabbix_monitor.proxmox.storage_free.proxmox_ve.node.lxc.disk.usage[node/pve-a,101]": (
+            "pve-a LXC 101 disk free",
+            "GB",
+            28,
         ),
     }
     assert entry.runtime_data.data.items.keys() == expected.keys()
@@ -1503,6 +1558,14 @@ async def test_legacy_proxmox_node_and_cluster_utilization(
             key for key in readings if key.startswith("proxmox.node.")
         } == raw_keys
         assert "zabbix_monitor.proxmox.cluster.netin" not in readings
+        root = "zabbix_monitor.proxmox.storage_free.proxmox.node.rootused[pve-a]"
+        pool = 'zabbix_monitor.proxmox.storage_free.proxmox.node.disk["pve-b","local"]'
+        assert readings[root].value == 30
+        assert readings[pool].value == 70
+    else:
+        assert not any(
+            key.startswith("zabbix_monitor.proxmox.storage_free.") for key in readings
+        )
     assert ("proxmox.qemu.cpu[100]" in readings) == (mode == "full")
 
     aggregate_ids = {}
@@ -1564,7 +1627,7 @@ async def test_legacy_proxmox_node_and_cluster_utilization(
 async def test_proxmox_summary_previews_native_cluster_and_node_readings(
     hass: HomeAssistant, zabbix: FakeZabbix
 ):
-    """Preview and display only native CPU and used capacity readings."""
+    """Preview native CPU and used capacity alongside calculated free space."""
     keys = (
         "cluster.cpu.utilization",
         "cluster.memory.utilization",
@@ -1582,10 +1645,8 @@ async def test_proxmox_summary_previews_native_cluster_and_node_readings(
         "cluster.cpu.count",
         "cluster.quorum.status",
         "cluster.memory.total",
-        "cluster.storage.total",
         "node.cpu.max[node/pve-a]",
         "node.disk.smart[node/pve-a,/dev/sda]",
-        "node.maxdisk[node/pve-a]",
         "node.maxmem[node/pve-a]",
         "node.status[node/pve-a]",
         "node.uptime[node/pve-a]",
@@ -1613,6 +1674,26 @@ async def test_proxmox_summary_previews_native_cluster_and_node_readings(
         item(item_id, key_=f"proxmox_ve.{key}", units="B", lastvalue=str(value))
         for item_id, key, _, value, _, _ in capacities
     )
+    zabbix.items.extend(
+        [
+            item(
+                "993",
+                key_="proxmox_ve.cluster.storage.total",
+                units="B",
+                lastvalue="3000000000000",
+            ),
+            item(
+                "994",
+                key_="proxmox_ve.node.maxdisk[node/pve-a]",
+                units="B",
+                lastvalue="30000000000",
+            ),
+        ]
+    )
+    free_storage = {
+        "cluster.storage.used": ("Cluster storage free", 500),
+        "node.disk[node/pve-a]": ("pve-a disk free", 18),
+    }
 
     flow = hass.config_entries.flow
     result = await flow.async_init(DOMAIN, context={"source": "user"})
@@ -1620,10 +1701,11 @@ async def test_proxmox_summary_previews_native_cluster_and_node_readings(
     result = await flow.async_configure(result["flow_id"], {})
     result = await flow.async_configure(result["flow_id"], {"import_mode": "summary"})
     assert result["description_placeholders"]["numeric"] == str(
-        len(keys) + len(capacities)
+        len(keys) + len(capacities) + len(free_storage)
     )
     preview = result["description_placeholders"]["devices"]
     assert "pve-a RAM used" in preview
+    assert "pve-a disk free" in preview
     assert "Health" not in preview
     assert "cluster.nodes" not in preview
     result = await flow.async_configure(result["flow_id"], {})
@@ -1631,8 +1713,18 @@ async def test_proxmox_summary_previews_native_cluster_and_node_readings(
     entry = result["result"]
     readings = {row.key: row for row in entry.runtime_data.data.items.values()}
     assert readings.keys() == {
-        f"proxmox_ve.{key}" for key in (*keys, *(row[1] for row in capacities))
+        *(f"proxmox_ve.{key}" for key in (*keys, *(row[1] for row in capacities))),
+        *(
+            f"zabbix_monitor.proxmox.storage_free.proxmox_ve.{key}"
+            for key in free_storage
+        ),
     }
+    for key, (name, expected) in free_storage.items():
+        reading = readings[f"zabbix_monitor.proxmox.storage_free.proxmox_ve.{key}"]
+        state = hass.states.get(entity_id(hass, entry, "sensor", f"item_{reading.id}"))
+        assert state.attributes["friendly_name"].endswith(name)
+        assert state.attributes["unit_of_measurement"] == "GB"
+        assert float(state.state) == expected
     for item_id, key, name, _, expected, unit in capacities:
         assert readings[f"proxmox_ve.{key}"].name == name
         state = hass.states.get(entity_id(hass, entry, "sensor", f"item_{item_id}"))

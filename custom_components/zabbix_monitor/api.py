@@ -181,6 +181,7 @@ class Snapshot:
     attention: dict[str, bool | None] = field(default_factory=dict)
     tagged_hosts: frozenset[str] | None = None
     proxmox_hosts: frozenset[str] = frozenset()
+    reported_free: dict[str, Item] = field(default_factory=dict)
 
 
 def item_value(row: dict[str, Any], value_type: str) -> float | int | str | None:
@@ -311,19 +312,23 @@ class ZabbixClient:
             self._async_readings(scope, selected | dependencies),
             self._async_triggers(scope, hosts, inventory),
         )
+        summary = selection is not None and selection.include_summary
+        reported_free = {}
         for source_id, total_id in totals.items():
             if (source := items.get(source_id)) is not None:
+                if summary:
+                    reported_free[source_id] = source
                 total = items.setdefault(
                     total_id, replace(dependencies[total_id], supported=False)
                 )
                 items[source_id] = used_capacity(source, total)
-        if selection is not None and selection.include_summary:
+        if summary:
             # Keep Summary's capacity pairs stable when a reading is briefly omitted.
             for item_id in selected.keys() - items.keys():
                 items[item_id] = replace(selected[item_id], supported=False)
         # Keep missing readings in the calculation inventory so totals stay complete.
-        if selection is None or selection.include_summary:
-            items.update(derived_items(selected | items))
+        if selection is None or summary:
+            items.update(derived_items(selected | items, include_free_space=summary))
         return Snapshot(
             hosts,
             items,
@@ -333,6 +338,7 @@ class ZabbixClient:
             if scope.tag_name
             else None,
             proxmox_hosts=proxmox_host_ids(inventory),
+            reported_free=reported_free,
         )
 
     async def _async_inventory(
