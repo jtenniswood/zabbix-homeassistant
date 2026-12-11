@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Set
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
+from math import isfinite
 from typing import TYPE_CHECKING
 
 from homeassistant.const import PERCENTAGE
@@ -15,6 +17,7 @@ from .metadata import (
     FILESYSTEM_SPACE_KEYS,
     MEMORY_CAPACITY_KEYS,
     SIZE_UNITS,
+    STATE_CLASS_TAG,
     capacity_key,
     capacity_name,
 )
@@ -22,15 +25,18 @@ from .metadata import (
 if TYPE_CHECKING:
     from .api import Item
 
-PAIRED_CAPACITY_KEYS = DATASTORE_KEYS | FILESYSTEM_SPACE_KEYS | MEMORY_CAPACITY_KEYS
+STORAGE_CAPACITY_KEYS = DATASTORE_KEYS | FILESYSTEM_SPACE_KEYS
+PAIRED_CAPACITY_KEYS = STORAGE_CAPACITY_KEYS | MEMORY_CAPACITY_KEYS
 PERCENTAGE_MODES = ("pused", "pavailable", "pfree")
 DERIVED_MEMORY_ITEM_PREFIX = "memory_available_percent_"
 DERIVED_PERCENT_ITEM_PREFIX = "capacity_used_percent_"
 DERIVED_AMOUNT_ITEM_PREFIX = "capacity_used_amount_"
+FREE_SPACE_ITEM_PREFIX = "capacity_free_amount_"
 DERIVED_CAPACITY_ITEM_PREFIXES = (
     DERIVED_MEMORY_ITEM_PREFIX,
     DERIVED_PERCENT_ITEM_PREFIX,
     DERIVED_AMOUNT_ITEM_PREFIX,
+    FREE_SPACE_ITEM_PREFIX,
 )
 
 
@@ -41,9 +47,10 @@ class CapacityPair:
     amount: Item | None
     percentage: Item | None
     total: Item | None
+    free: Item | None = None
 
-    def readings(self) -> dict[str, Item]:
-        """Retain source entities and derive the complementary reading when needed."""
+    def used_readings(self) -> dict[str, Item]:
+        """Expose the existing used amount and percentage entities."""
         amount, percentage, total = self.amount, self.percentage, self.total
         readings = {}
         if percentage is not None:
@@ -78,9 +85,57 @@ class CapacityPair:
         readings[reading.id] = reading
         return readings
 
+    def free_reading(self, reported_free: Mapping[str, Item]) -> Item | None:
+        """Prefer reported free space and otherwise subtract usage from capacity."""
+        source = self.free or self.amount or self.percentage
+        if source is None:
+            return None
+        key = capacity_key(source.key)
+        assert key is not None
+        stem, scope, _ = key
+        if stem not in STORAGE_CAPACITY_KEYS:
+            return None
+        if self.free is not None:
+            source = reported_free.get(source.id, source)
+            value = source.value
+            if not isinstance(value, (float, int)) or not isfinite(value) or value < 0:
+                value = None
+            reading = replace(source, value=value)
+        elif self.total is not None:
+            total = self.total
+            if source.unit != total.unit and self.percentage is not None:
+                source = self.percentage
+            value = None
+            if (
+                source.supported
+                and total.supported
+                and isinstance(source.value, (int, float))
+                and isinstance(total.value, (int, float))
+                and isfinite(total.value)
+                and total.value > 0
+            ):
+                if source.unit == PERCENTAGE and 0 <= source.value <= 100:
+                    value = total.value * ((100 - source.value) / 100)
+                elif source.unit == total.unit and 0 <= source.value <= total.value:
+                    value = total.value - source.value
+            reading = _calculated_reading(source, total, total.unit, value)
+        else:
+            return None
+        label = "Datastore space free" if stem in DATASTORE_KEYS else "Disk space free"
+        return replace(
+            reading,
+            id=f"{FREE_SPACE_ITEM_PREFIX}{source.id}",
+            name=f"{label} ({scope[-1]})",
+            display_value=None,
+            mappings=(),
+            tags=((STATE_CLASS_TAG, "measurement"),),
+        )
+
 
 def capacity_pairs(
-    items: Mapping[str, Item], defaults: Set[str], free_totals: Mapping[str, str]
+    items: Mapping[str, Item],
+    defaults: AbstractSet[str],
+    free_totals: Mapping[str, str],
 ) -> list[CapacityPair]:
     """Find companions for Summary without crossing hosts, volumes, or guests."""
     resources = defaultdict(dict)
@@ -93,11 +148,15 @@ def capacity_pairs(
         if item.unit == PERCENTAGE and mode in PERCENTAGE_MODES:
             resources[item.host_id, stem, scope].setdefault(mode, item)
         elif item.unit in SIZE_UNITS and (
-            mode in {"used", "total"} or item.id in free_totals
+            mode in {"used", "total"}
+            or item.id in free_totals
+            or (stem in STORAGE_CAPACITY_KEYS and mode in {"free", "available"})
         ):
             resources[item.host_id, stem, scope].setdefault(mode, item)
             if mode == "total":
-                resources[item.host_id, stem, scope].setdefault(("total", item.unit), item)
+                resources[item.host_id, stem, scope].setdefault(
+                    ("total", item.unit), item
+                )
 
     pairs = []
     for item_id in sorted(defaults):
@@ -107,21 +166,41 @@ def capacity_pairs(
         stem, scope, mode = key
         if not (readings := resources.get((item.host_id, stem, scope))):
             continue
+        free = None
+        if stem in STORAGE_CAPACITY_KEYS:
+            free = readings.get("free") or readings.get("available")
         if mode in PERCENTAGE_MODES and item.unit == PERCENTAGE:
             amount_modes = (
                 ("available", "used", "free")
                 if mode == "pavailable"
                 else ("used", "available", "free")
             )
-            amount = next((readings[m] for m in amount_modes if m in readings), None)
-            total = readings.get("total") if amount is None else None
-            pairs.append(CapacityPair(amount, item, total))
+            amount = next(
+                (
+                    readings[m]
+                    for m in amount_modes
+                    if m in readings and (m == "used" or readings[m].id in free_totals)
+                ),
+                None,
+            )
+            total = None
+            if amount is None:
+                total = readings.get("total")
+            elif free is None and stem in STORAGE_CAPACITY_KEYS:
+                total = readings.get(("total", amount.unit)) or readings.get("total")
+            pairs.append(CapacityPair(amount, item, total, free))
         elif mode in {"used", "available", "free"} and item.unit in SIZE_UNITS:
             percentage = next(
                 (readings[m] for m in PERCENTAGE_MODES if m in readings), None
             )
-            total = readings.get(("total", item.unit)) if percentage is None else None
-            pairs.append(CapacityPair(item, percentage, total))
+            total = (
+                readings.get(("total", item.unit))
+                if percentage is None
+                or (free is None and stem in STORAGE_CAPACITY_KEYS)
+                else None
+            )
+            amount = item if mode == "used" or item.id in free_totals else None
+            pairs.append(CapacityPair(amount, percentage, total, free))
     return pairs
 
 
@@ -149,10 +228,21 @@ def _derived_capacity(
             else total.value * (source.value / 100)
         )
     return replace(
-        source,
+        _calculated_reading(
+            source, total, PERCENTAGE if percentage else total.unit, value
+        ),
         id=f"{prefix}{source.id}",
         name=capacity_name(stem, scope, percentage),
-        unit=PERCENTAGE if percentage else total.unit,
+    )
+
+
+def _calculated_reading(
+    source: Item, total: Item, unit: str | None, value: float | None
+) -> Item:
+    """Use the oldest sample time for readings derived from two inputs."""
+    return replace(
+        source,
+        unit=unit,
         value_type="0",
         tags=(),
         mappings=(),

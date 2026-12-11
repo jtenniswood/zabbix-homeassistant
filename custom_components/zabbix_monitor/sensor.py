@@ -22,7 +22,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import Host, Item
-from .capacity import PAIRED_CAPACITY_KEYS
+from .capacity import FREE_SPACE_ITEM_PREFIX, PAIRED_CAPACITY_KEYS
 from .coordinator import ZabbixConfigEntry
 from .entity import ZabbixEntity, async_discover_entities
 from .metadata import (
@@ -142,7 +142,11 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         """Choose practical display units for time and capacity."""
         if self.device_class == SensorDeviceClass.DURATION:
             return UnitOfTime.DAYS
-        if (item := self._item) is None or item.unit != UnitOfInformation.BYTES:
+        if (item := self._item) is None:
+            return None
+        if item.id.startswith(FREE_SPACE_ITEM_PREFIX):
+            return UnitOfInformation.GIGABYTES
+        if item.unit != UnitOfInformation.BYTES:
             return None
         if self._proxmox_summary and item.key == "proxmox_ve.cluster.storage.used":
             return UnitOfInformation.TERABYTES

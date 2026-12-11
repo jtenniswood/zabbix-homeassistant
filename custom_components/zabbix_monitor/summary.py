@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import PERCENTAGE
 
-from .capacity import capacity_pairs, capacity_totals
-from .metadata import capacity_key, cpu_mode
+from .capacity import STORAGE_CAPACITY_KEYS, capacity_pairs, capacity_totals
+from .metadata import SIZE_UNITS, capacity_key, cpu_mode
 from .proxmox import is_summary_input, summary_name
 
 if TYPE_CHECKING:
@@ -101,17 +101,29 @@ def _preference(item: Item, has_total: bool) -> tuple[int, str, int] | None:
                     if mode == "idle":
                         preference = len(prefixes)
             if kind in {"memory", "storage", "swap"} and (parts := capacity_key(key)):
-                _, scope, mode = parts
+                stem, scope, mode = parts
                 if mode in {"pused", "pfree", "pavailable"} and item.unit != PERCENTAGE:
                     return None
-                if mode in {"available", "free"} and not has_total:
+                if (
+                    mode in {"available", "free"}
+                    and not has_total
+                    and not (stem in STORAGE_CAPACITY_KEYS and item.unit in SIZE_UNITS)
+                ):
                     return None
                 if kind in {"storage", "swap"}:
-                    if mode not in {"pused", "pfree", "used", "free"}:
+                    modes = ("pused", "pfree", "used", "free")
+                    if kind == "storage":
+                        modes += ("pavailable", "available")
+                    if mode not in modes:
                         return None
-                    preference = ("pused", "pfree", "used", "free").index(mode)
-                    if kind == "storage" and scope[-1] not in {"/", "c:"}:
-                        preference += 4
+                    preference = modes.index(mode)
+                    if kind == "storage":
+                        if mode in {"pavailable", "available"} or (
+                            mode == "free" and not has_total
+                        ):
+                            preference += 2 * len(modes)
+                        if scope[-1] not in {"/", "c:"}:
+                            preference += len(modes)
             return priority, kind, preference
     return None
 
@@ -169,7 +181,7 @@ class EntitySelection:
         for pair in capacity_pairs(inventory, required, totals):
             required.update(
                 item.id
-                for item in (pair.amount, pair.percentage, pair.total)
+                for item in (pair.amount, pair.percentage, pair.total, pair.free)
                 if item is not None
             )
         extras = self._chosen_ids("item")
@@ -203,7 +215,15 @@ class EntitySelection:
                 for item_id, item in items.items()
             }
         for pair in capacity_pairs(snapshot.items, defaults, totals):
-            items.update(pair.readings())
+            items.update(pair.used_readings())
+            if free := pair.free_reading(snapshot.reported_free):
+                if (
+                    pair.amount is None
+                    and pair.free is not None
+                    and pair.free.id not in item_extras.get(pair.free.host_id, ())
+                ):
+                    items.pop(pair.free.id, None)
+                items[free.id] = free
 
         extras = self._chosen_ids("trigger")
         triggers = {
@@ -211,7 +231,7 @@ class EntitySelection:
             for trigger in snapshot.triggers.values()
             if trigger.id in extras.get(trigger.host_ids[0], ())
         }
-        selected = replace(snapshot, items=items, triggers=triggers)
+        selected = replace(snapshot, items=items, triggers=triggers, reported_free={})
         if not self.include_summary:
             return selected
 
