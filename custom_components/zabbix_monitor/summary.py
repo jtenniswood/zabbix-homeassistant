@@ -11,7 +11,7 @@ from homeassistant.const import PERCENTAGE
 
 from .capacity import STORAGE_CAPACITY_KEYS, capacity_pairs, capacity_totals
 from .metadata import SIZE_UNITS, capacity_key, cpu_mode
-from .proxmox import is_summary_input, summary_name
+from .proxmox import derived_items, is_summary_input, summary_name
 
 if TYPE_CHECKING:
     from .api import Item, Snapshot
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 CONF_IMPORT_MODE = "import_mode"
 CONF_SUMMARY_EXTRAS = "summary_extras"
 CONF_MANUAL_ENTITIES = "manual_entities"
+CONF_MANUAL_SUMMARY_SOURCES = "manual_summary_sources"
 CONF_PENDING_ENTITY_REMOVALS = "pending_entity_removals"
 MODE_MANUAL = "manual"
 MODE_FULL = "full"
@@ -134,12 +135,17 @@ class EntitySelection:
 
     choices: Mapping[str, list[str]] = field(default_factory=dict)
     include_summary: bool = True
+    manual_summary_sources: Mapping[str, list[str]] = field(default_factory=dict)
 
     @classmethod
     def from_options(cls, options: Mapping[str, Any]) -> EntitySelection | None:
         mode = options.get(CONF_IMPORT_MODE, MODE_FULL)
         if mode == MODE_MANUAL:
-            return cls(options.get(CONF_MANUAL_ENTITIES, {}), include_summary=False)
+            return cls(
+                options.get(CONF_MANUAL_ENTITIES, {}),
+                include_summary=False,
+                manual_summary_sources=options.get(CONF_MANUAL_SUMMARY_SOURCES, {}),
+            )
         if mode == MODE_SUMMARY:
             return cls(options.get(CONF_SUMMARY_EXTRAS, {}))
         return None
@@ -185,16 +191,57 @@ class EntitySelection:
                 if item is not None
             )
         extras = self._chosen_ids("item")
+        manual_sources = {
+            item_id
+            for host_id, ids in self.manual_summary_sources.items()
+            if extras.get(host_id)
+            for item_id in ids
+            if item_id in inventory and inventory[item_id].host_id == host_id
+        }
         return {
             item.id: item
             for item in inventory.values()
             if item.id in required
+            or item.id in manual_sources
             or item.id in extras.get(item.host_id, ())
             or (self.include_summary and is_summary_input(item.key))
         }
 
+    def manual_summary(self, snapshot: Snapshot) -> Snapshot:
+        """Rebuild the starting Summary using its saved inputs for each machine."""
+        hosts = snapshot.hosts.keys() & self.manual_summary_sources.keys()
+        items = {
+            item_id: item
+            for host_id in hosts
+            for item_id in self.manual_summary_sources[host_id]
+            if (item := snapshot.items.get(item_id)) is not None
+            and item.host_id == host_id
+        }
+        return EntitySelection().project(
+            replace(
+                snapshot,
+                hosts={host_id: snapshot.hosts[host_id] for host_id in hosts},
+                tagged_hosts=hosts & snapshot.tagged_hosts
+                if snapshot.tagged_hosts is not None
+                else None,
+                items=items,
+            )
+        )
+
     def project(self, snapshot: Snapshot) -> Snapshot:
         """Limit entity discovery and optionally derive the host attention states."""
+        summary_attention = {}
+        if self.include_summary:
+            snapshot = replace(
+                snapshot,
+                items=snapshot.items
+                | derived_items(snapshot.items, include_free_space=True),
+            )
+        elif self.manual_summary_sources:
+            baseline = self.manual_summary(snapshot)
+            snapshot = replace(snapshot, items=snapshot.items | baseline.items)
+            summary_attention = baseline.attention
+
         totals = (
             capacity_totals(snapshot.items, snapshot.items)
             if self.include_summary
@@ -233,7 +280,14 @@ class EntitySelection:
         }
         selected = replace(snapshot, items=items, triggers=triggers, reported_free={})
         if not self.include_summary:
-            return selected
+            return replace(
+                selected,
+                attention={
+                    host_id: summary_attention[host_id]
+                    for host_id, ids in self._chosen_ids("attention").items()
+                    if host_id in summary_attention and host_id in ids
+                },
+            )
 
         attention: dict[str, bool | None] = {
             host_id: False if snapshot.triggers_available else None

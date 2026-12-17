@@ -1936,7 +1936,8 @@ async def test_summary_honors_item_tag_scope(hass: HomeAssistant, zabbix: FakeZa
     )
     options = hass.config_entries.options
     result = await options.async_init(entry.entry_id)
-    assert set(result["data_schema"].schema) == {"host_groups"}
+    selector = result["data_schema"].schema["customize_host"]
+    assert selector.config["options"] == [{"value": "100", "label": "Office NAS"}]
     for step in ("machines", "preview"):
         result = await options.async_configure(result["flow_id"], {})
         assert result["step_id"] == step
@@ -2120,6 +2121,94 @@ async def test_manual_import_setup_and_management(
     assert hass.states.get(reading).state == "12.5"
     assert registry.async_get(reading).hidden_by is None
     assert entry.options["summary_extras"] == {"100": ["item_202"]}
+
+
+async def test_manual_import_starts_with_summary_sensors_and_extras(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Keep named, selectable Summary results when switching to manual."""
+    zabbix.items[0]["key_"] = "system.cpu.util"
+    zabbix.items.extend(
+        [
+            item("210", key_="vfs.fs.size[/,pused]", lastvalue="25"),
+            item("211", key_="vfs.fs.size[/,free]", units="B", lastvalue="3000000000"),
+            item("212", key_="vfs.fs.size[/,total]", units="B", lastvalue="4000000000"),
+            item("213", key_="vfs.fs.size[/,pfree]", lastvalue="75"),
+        ]
+    )
+    entry = (await configure(hass, mode="summary"))["result"]
+    await load_saved_options(hass, entry, summary_extras={"100": ["item_202"]})
+    registry = entity_registry.async_get(hass)
+    free = entity_id(hass, entry, "sensor", "item_capacity_free_amount_211")
+    used = entity_id(hass, entry, "sensor", "item_211")
+    health = entity_id(hass, entry, "binary_sensor", "attention_100")
+
+    flow = hass.config_entries.options
+    result = await flow.async_init(entry.entry_id)
+    fid = result["flow_id"]
+    await flow.async_configure(fid, {})
+    picker = await flow.async_configure(fid, {"import_mode": "manual"})
+    schema = picker["data_schema"]
+    defaults = set(schema({})["extra_entities"])
+    assert defaults == {
+        "item_200",
+        "item_202",
+        "item_210",
+        "item_211",
+        "item_capacity_free_amount_211",
+        "attention_100",
+    }
+    [selector] = schema.schema.values()
+    labels = {row["value"]: row["label"] for row in selector.config["options"]}
+    assert labels["item_200"] == "CPU usage"
+    assert labels["item_210"] == "Disk usage (/)"
+    assert labels["item_213"].startswith("Disk usage (/) · ")
+    assert labels["item_capacity_free_amount_211"] == "Disk space free (/)"
+    assert labels["trigger_300"] == "Disk is full"
+
+    selected = sorted(defaults - {"item_210"} | {"trigger_300"})
+    preview = await flow.async_configure(fid, {"extra_entities": selected})
+    assert "Disk space used" in preview["description_placeholders"]["devices"]
+    assert "Disk usage" not in preview["description_placeholders"]["devices"]
+    await flow.async_configure(fid, {})
+    await hass.async_block_till_done()
+    assert entry.options["manual_entities"] == {"100": selected}
+    assert entity_id(hass, entry, "sensor", "item_capacity_free_amount_211") == free
+    assert float(hass.states.get(free).state) == 3
+    assert float(hass.states.get(used).state) == 1
+    assert hass.states.get(health).state == STATE_ON
+    assert registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_item_210"
+    ) is None
+
+
+async def test_customize_one_machine_from_options(
+    hass: HomeAssistant, zabbix: FakeZabbix
+):
+    """Open one machine directly and leave another machine's extras selected."""
+    zabbix.items[0]["key_"] = "system.cpu.util"
+    zabbix.hosts.append({"hostid": "900", "name": "Router"})
+    zabbix.items.append(item("900", hostid="900", key_="router.uptime"))
+    entry = (await configure(hass, mode="summary"))["result"]
+    await load_saved_options(hass, entry, summary_extras={"900": ["item_900"]})
+    router = entity_id(hass, entry, "sensor", "item_900")
+
+    flow = hass.config_entries.options
+    result = await flow.async_init(entry.entry_id)
+    fid = result["flow_id"]
+    picker = await flow.async_configure(fid, {"customize_host": "100"})
+    assert picker["step_id"] == "extra_entities"
+    assert picker["description_placeholders"]["host"] == "Office NAS"
+    preview = await flow.async_configure(fid, {"extra_entities": ["item_202"]})
+    assert preview["step_id"] == "preview"
+    assert "Office NAS" in preview["description_placeholders"]["devices"]
+    assert "Router" not in preview["description_placeholders"]["devices"]
+    await flow.async_configure(fid, {})
+    await hass.async_block_till_done()
+    assert entry.options["import_mode"] == "summary"
+    assert entry.options["summary_extras"] == {"100": ["item_202"], "900": ["item_900"]}
+    assert hass.states.get(router) is not None
+    assert entity_id(hass, entry, "sensor", "item_202") is not None
 
 
 async def test_import_removals_wait_for_successful_reload(

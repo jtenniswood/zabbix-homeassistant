@@ -89,7 +89,9 @@ class ZabbixItemSensor(ZabbixEntity, SensorEntity):
         super().__init__(entry, host, "item", item.id, item.name)
         self._item_id = item.id
         selection = self.coordinator.selection
-        self._summary = selection is not None and selection.include_summary
+        self._summary = selection is not None and (
+            selection.include_summary or item.host_id in selection.manual_summary_sources
+        )
         self._proxmox_summary = (
             self._summary and summary_name(item.key, item.name) is not None
         )

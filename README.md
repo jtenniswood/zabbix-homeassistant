@@ -42,6 +42,10 @@ Each merge to `main` publishes a numbered release with the install ZIP and relea
 
 In **Settings → Devices & services → Zabbix Monitor → Configure**, choose your groups and machines, then select **Choose manually** to edit the sensor checklist for each machine. The preview lists the existing entities that Home Assistant will remove from the entity registry when you apply the new selection and the integration reloads successfully. Devices outside the new machine selection are also removed. Each Zabbix connection still has a **Last successful connection** sensor.
 
+The first time you choose sensors manually for a machine, its Summary sensors and any saved Summary extras are already checked. You can add or remove individual sensors before applying. Later edits start with your saved manual choices.
+
+To edit just one machine in **Summary** or **Choose manually**, open **Configure** and select it under **Customize one machine**. From a Home Assistant device page, select the **Zabbix Monitor** integration link, then **Configure**. In Summary mode, the checklist adds sensors to the machine's automatic ones. In manual mode, it edits the machine's full selection.
+
 ## Use a smaller device summary
 
 In **Summary** mode, most monitored hosts get up to four types of readings. Summary prioritizes host status or reachability, overall CPU usage, memory, and disk or datastore space ahead of ping latency and packet loss. For memory and the selected filesystem or datastore, it shows both the amount used and the usage percentage when Zabbix supplies enough data. The selected filesystem or datastore also gets a free-space sensor in GB when Zabbix reports free space directly or supplies total capacity and usage. Add the Zabbix item tag `ha_summary=yes` to give a custom reading priority. Select **Choose entities for a device** from the preview to add readings or individual triggers for that host.
