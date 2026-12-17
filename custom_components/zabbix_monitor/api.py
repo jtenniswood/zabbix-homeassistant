@@ -312,7 +312,9 @@ class ZabbixClient:
             self._async_readings(scope, selected | dependencies),
             self._async_triggers(scope, hosts, inventory),
         )
-        summary = selection is not None and selection.include_summary
+        summary = selection is not None and (
+            selection.include_summary or bool(selection.manual_summary_sources)
+        )
         reported_free = {}
         for source_id, total_id in totals.items():
             if (source := items.get(source_id)) is not None:
@@ -327,8 +329,8 @@ class ZabbixClient:
             for item_id in selected.keys() - items.keys():
                 items[item_id] = replace(selected[item_id], supported=False)
         # Keep missing readings in the calculation inventory so totals stay complete.
-        if selection is None or summary:
-            items.update(derived_items(selected | items, include_free_space=summary))
+        if selection is None:
+            items.update(derived_items(selected | items))
         return Snapshot(
             hosts,
             items,

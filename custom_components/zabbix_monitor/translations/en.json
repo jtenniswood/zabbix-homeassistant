@@ -44,7 +44,7 @@
       },
       "extra_entities": {
         "title": "Choose sensors for {host}",
-        "description": "Check the readings and problem sensors to include for this machine. In Summary mode, these choices are added to its automatic sensors.",
+        "description": "Check the sensors to include for this machine. Summary mode adds your choices to the automatic sensors.",
         "data": {
           "extra_entities": "Sensors"
         }
@@ -58,7 +58,7 @@
           "empty_action": "No monitored machines are visible in these groups"
         },
         "data_description": {
-          "import_mode": "Choose manually lets you check sensors for each machine. Summary suggests key readings and a Health sensor. Full import includes every eligible reading and problem sensor."
+          "import_mode": "Choose manually starts with the Summary sensors selected. Summary automatically picks key readings. Full import includes every eligible reading and problem sensor."
         }
       }
     },
@@ -78,10 +78,14 @@
   "options": {
     "step": {
       "scope": {
-        "title": "Choose host groups",
-        "description": "Select groups to see their machines, or continue with all groups visible to your Zabbix account.",
+        "title": "Configure Zabbix Monitor",
+        "description": "Select host groups to browse, or continue with all groups visible to your Zabbix account.",
         "data": {
+          "customize_host": "Customize one machine",
           "host_groups": "Host groups"
+        },
+        "data_description": {
+          "customize_host": "Choose a machine to open its sensor checklist directly."
         }
       },
       "preview": {
@@ -100,7 +104,7 @@
       },
       "extra_entities": {
         "title": "Choose sensors for {host}",
-        "description": "Check the readings and problem sensors to include for this machine. In Summary mode, these choices are added to its automatic sensors.",
+        "description": "Check the sensors to include for this machine. Summary mode adds your choices to the automatic sensors.",
         "data": {
           "extra_entities": "Sensors"
         }
@@ -114,15 +118,17 @@
           "empty_action": "No monitored machines are visible in these groups"
         },
         "data_description": {
-          "import_mode": "Choose manually lets you check sensors for each machine. Summary suggests key readings and a Health sensor. Full import includes every eligible reading and problem sensor."
+          "import_mode": "Choose manually starts with the Summary sensors selected for machines you haven’t customized in manual mode. Summary automatically picks key readings. Full import includes every eligible reading and problem sensor."
         }
       }
     },
     "error": {
-      "preview_failed": "Could not load the import preview. Check the connection and try again."
+      "preview_failed": "Could not load the import preview. Check the connection and try again.",
+      "machine_unavailable": "This machine is no longer visible in Zabbix."
     },
     "abort": {
-      "cannot_load_scope": "Could not load the Zabbix connection. Check that the server and API token still work."
+      "cannot_load_scope": "Could not load the Zabbix connection. Check that the server and API token still work.",
+      "import_changed": "The import settings changed while this form was open. Open Configure again."
     }
   },
   "entity": {
@@ -149,6 +155,7 @@
         "apply": "Apply this selection",
         "edit_filters": "Change host groups",
         "choose_entities": "Choose entities for a device",
+        "edit_machine_sensors": "Edit this machine’s sensors",
         "edit_machines": "Change machines or sensor selection"
       }
     },
